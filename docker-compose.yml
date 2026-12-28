@@ -1,0 +1,74 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-apas}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-apas_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-apas}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-apas} -d ${POSTGRES_DB:-apas}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: ../../infra/docker/api.Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-apas}:${POSTGRES_PASSWORD:-apas_dev_password}@postgres:5432/${POSTGRES_DB:-apas}
+      SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-apas}:${POSTGRES_PASSWORD:-apas_dev_password}@postgres:5432/${POSTGRES_DB:-apas}
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:-dev-only-change-in-production-32-bytes-minimum}
+      EXECUTION_INLINE_FALLBACK: "false"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ./apps/api
+      dockerfile: ../../infra/docker/api.Dockerfile
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=info"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-apas}:${POSTGRES_PASSWORD:-apas_dev_password}@postgres:5432/${POSTGRES_DB:-apas}
+      SYNC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-apas}:${POSTGRES_PASSWORD:-apas_dev_password}@postgres:5432/${POSTGRES_DB:-apas}
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:-dev-only-change-in-production-32-bytes-minimum}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: ../../infra/docker/web.Dockerfile
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:

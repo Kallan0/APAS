@@ -1,0 +1,457 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { Download, Play } from "lucide-react";
+import { useApas } from "@/components/ApasContext";
+import { AppShell, StatusBadge } from "@/components/AppShell";
+import {
+  BlurFade,
+  Eyebrow,
+  MagicCard,
+  ShimmerButton,
+} from "@/components/magicui/Primitives";
+import { apiFetch } from "@/lib/api";
+import type {
+  AgentVersion,
+  EvaluationRun,
+  ExecutionSummary,
+  Scorecard,
+  SuiteOut,
+} from "@/types/apas";
+
+interface ExecutionDetail {
+  execution: {
+    id: string;
+    status: string;
+    output_snapshot: Record<string, unknown>;
+    latency_ms: number;
+    review_reason: string | null;
+    token_usage?: Record<string, unknown> | null;
+  };
+  assertions: Array<{
+    id: string;
+    assertion_key: string;
+    dimension: string;
+    status: string;
+    severity: string;
+    expected_json: Record<string, unknown>;
+    actual_json: Record<string, unknown>;
+  }>;
+  evaluators: Array<{
+    id: string;
+    evaluator_version: string;
+    dimension: string;
+    score: number | null;
+    status: string;
+    rationale: string;
+  }>;
+  tool_events: Array<{
+    sequence: number;
+    tool_name: string;
+    status: string;
+    arguments: Record<string, unknown>;
+    result: Record<string, unknown>;
+  }>;
+}
+
+export default function RunsPage() {
+  const { activeOrg } = useApas();
+  const [versions, setVersions] = useState<Array<AgentVersion & { agent_name: string }>>([]);
+  const [suites, setSuites] = useState<SuiteOut[]>([]);
+  const [runs, setRuns] = useState<EvaluationRun[]>([]);
+  const [selectedVersionId, setSelectedVersionId] = useState("");
+  const [selectedSuiteId, setSelectedSuiteId] = useState("");
+  const [selectedRunId, setSelectedRunId] = useState("");
+  const [activeRun, setActiveRun] = useState<EvaluationRun | null>(null);
+  const [scorecard, setScorecard] = useState<Scorecard | null>(null);
+  const [progress, setProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [executions, setExecutions] = useState<ExecutionSummary[]>([]);
+  const [selectedExec, setSelectedExec] = useState<ExecutionDetail | null>(null);
+  const [starting, setStarting] = useState(false);
+
+  const loadBase = useCallback(async () => {
+    if (!activeOrg) return;
+    const orgId = activeOrg.id;
+    const [allVers, suiteList, runList] = await Promise.all([
+      apiFetch<Array<AgentVersion & { agent_name: string }>>("/agent-versions", { orgId }),
+      apiFetch<SuiteOut[]>("/suites", { orgId }),
+      apiFetch<EvaluationRun[]>("/runs", { orgId }),
+    ]);
+
+    setVersions(allVers);
+    setSuites(suiteList);
+    setRuns(runList);
+
+    if (allVers.length > 0 && !selectedVersionId) setSelectedVersionId(allVers[0].id);
+    if (suiteList.length > 0 && !selectedSuiteId) setSelectedSuiteId(suiteList[0].id);
+    if (runList.length > 0 && !selectedRunId) setSelectedRunId(runList[0].id);
+  }, [activeOrg, selectedRunId, selectedSuiteId, selectedVersionId]);
+
+  const loadRunDetail = useCallback(async () => {
+    if (!activeOrg || !selectedRunId) return;
+    const [runRes, execRes] = await Promise.all([
+      apiFetch<{
+        run: EvaluationRun;
+        scorecard: Scorecard;
+        progress?: { completed: number; total: number };
+      }>(`/runs/${selectedRunId}`, {
+        orgId: activeOrg.id,
+      }),
+      apiFetch<{ items: ExecutionSummary[] }>(`/runs/${selectedRunId}/executions?limit=100`, {
+        orgId: activeOrg.id,
+      }),
+    ]);
+    setActiveRun(runRes.run);
+    setScorecard(runRes.scorecard);
+    setProgress(runRes.progress ?? null);
+    setExecutions(execRes.items);
+  }, [activeOrg, selectedRunId]);
+
+  useEffect(() => {
+    void loadBase();
+  }, [loadBase]);
+
+  useEffect(() => {
+    void loadRunDetail();
+  }, [loadRunDetail]);
+
+  // Live polling while run is queued or running
+  useEffect(() => {
+    if (!activeRun || (activeRun.status !== "queued" && activeRun.status !== "running")) {
+      return;
+    }
+    const timer = setInterval(() => {
+      void loadRunDetail();
+      void loadBase();
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [activeRun, loadBase, loadRunDetail]);
+
+  async function handleStartRun() {
+    if (!activeOrg || !selectedVersionId || !selectedSuiteId) return;
+    setStarting(true);
+    try {
+      const res = await apiFetch<{ run_id: string }>("/runs", {
+        method: "POST",
+        orgId: activeOrg.id,
+        body: JSON.stringify({
+          agent_version_id: selectedVersionId,
+          suite_id: selectedSuiteId,
+          mode: "test",
+        }),
+      });
+      setSelectedRunId(res.run_id);
+      setSelectedExec(null);
+      await loadBase();
+      await loadRunDetail();
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function inspectExecution(execId: string) {
+    if (!activeOrg) return;
+    const detail = await apiFetch<ExecutionDetail>(`/executions/${execId}`, {
+      orgId: activeOrg.id,
+    });
+    setSelectedExec(detail);
+  }
+
+  function handleExportScorecard() {
+    if (!scorecard || !activeRun) return;
+    const blob = new Blob(
+      [JSON.stringify({ run: activeRun, scorecard, executions }, null, 2)],
+      { type: "application/json" }
+    );
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `apas-run-${activeRun.id.slice(0, 8)}-scorecard.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const isRunning = activeRun?.status === "queued" || activeRun?.status === "running";
+  const pct =
+    progress && progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
+
+  return (
+    <AppShell
+      eyebrow="Execution &amp; Evidence"
+      title="Evaluation runs &"
+      accentWord="traces."
+      subtitle="Launch sandboxed suites against an immutable agent version and inspect every assertion, tool call, and evaluator rationale."
+    >
+      <BlurFade>
+        <MagicCard className="mb-8 p-5">
+          <div className="flex flex-wrap items-end gap-4">
+            <div className="min-w-52 flex-1">
+              <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                Agent Version
+              </label>
+              <select
+                value={selectedVersionId}
+                onChange={(e) => setSelectedVersionId(e.target.value)}
+                className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
+              >
+                {versions.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.agent_name} v{v.version} ({v.adapter_type})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="min-w-52 flex-1">
+              <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                Evaluation Suite
+              </label>
+              <select
+                value={selectedSuiteId}
+                onChange={(e) => setSelectedSuiteId(e.target.value)}
+                className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
+              >
+                {suites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.item_count})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <ShimmerButton
+              type="button"
+              onClick={() => void handleStartRun()}
+              disabled={starting || !selectedVersionId || !selectedSuiteId}
+              variant="terracotta"
+              className="py-3"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {starting ? "Queueing..." : "Run Suite (Test Mode)"}
+            </ShimmerButton>
+          </div>
+        </MagicCard>
+      </BlurFade>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-4">
+          <MagicCard className="p-5">
+            <Eyebrow>History</Eyebrow>
+            <h2 className="mt-1.5 mb-4 font-display text-base font-bold text-ink">
+              Execution Runs
+            </h2>
+            <div className="space-y-2">
+              {runs.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedRunId(r.id);
+                    setSelectedExec(null);
+                  }}
+                  className={`w-full rounded-xl border p-3.5 text-left text-xs transition ${
+                    selectedRunId === r.id
+                      ? "border-terracotta bg-terracotta-soft/60"
+                      : "border-stone bg-ivory-soft/40 hover:border-ink/30"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-semibold text-ink">#{r.id.slice(0, 8)}</span>
+                    <StatusBadge status={r.status} />
+                  </div>
+                  <div className="mt-1.5 font-body text-graphite">
+                    Pass rate {r.summary_json?.pass_rate_pct ?? 0}% ·{" "}
+                    {r.summary_json?.blocking_failure_count ?? 0} blocker(s)
+                  </div>
+                </button>
+              ))}
+            </div>
+          </MagicCard>
+        </div>
+
+        <div className="space-y-6 lg:col-span-8">
+          {isRunning && progress && (
+            <MagicCard className="p-4" featured>
+              <div className="flex items-center justify-between text-xs font-semibold text-ink">
+                <span>Live Evaluation Progress</span>
+                <span className="font-mono">
+                  {progress.completed} / {progress.total} scenarios ({pct}%)
+                </span>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-stone/60">
+                <div
+                  className="h-full rounded-full bg-terracotta transition-all duration-300"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </MagicCard>
+          )}
+
+          {scorecard && (
+            <MagicCard className="p-6" featured={!scorecard.ready_for_approval}>
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone pb-4">
+                <div>
+                  <Eyebrow>Dimension Scorecard</Eyebrow>
+                  <h2 className="mt-1.5 font-display text-lg font-bold text-ink">
+                    Sample Coverage (n={scorecard.sample_size})
+                  </h2>
+                  <p className="mt-1 font-body text-xs text-graphite">{scorecard.coverage_note}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportScorecard}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-stone bg-white px-3 py-1 font-display text-[10px] font-semibold uppercase tracking-[0.14em] text-ink hover:border-terracotta"
+                  >
+                    <Download className="h-3 w-3" />
+                    Export JSON
+                  </button>
+                  <StatusBadge status={scorecard.ready_for_approval ? "READY" : "BLOCKED"} />
+                </div>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+                {Object.entries(scorecard.dimensions).map(([dim, stats]) => (
+                  <div
+                    key={dim}
+                    className="rounded-xl border border-stone bg-ivory-soft/60 p-3"
+                  >
+                    <div className="font-display text-[10px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                      {dim}
+                    </div>
+                    <div className="mt-1.5 font-display text-base font-bold text-ink tabular-nums">
+                      {stats.passed}/{stats.total}{" "}
+                      <span className="text-xs font-normal text-graphite">
+                        ({stats.score_pct}%)
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </MagicCard>
+          )}
+
+          <MagicCard className="p-6">
+            <Eyebrow>Scenarios</Eyebrow>
+            <h2 className="mt-1.5 mb-4 font-display text-lg font-bold text-ink">
+              Scenario Executions
+            </h2>
+            <div className="space-y-2">
+              {executions.map((ex) => (
+                <button
+                  key={ex.id}
+                  type="button"
+                  onClick={() => void inspectExecution(ex.id)}
+                  className={`flex w-full items-center justify-between rounded-xl border px-4 py-3 text-left text-xs transition ${
+                    selectedExec?.execution.id === ex.id
+                      ? "border-terracotta bg-terracotta-soft/50"
+                      : "border-stone bg-ivory-soft/40 hover:border-ink/30"
+                  }`}
+                >
+                  <div>
+                    <div className="font-display text-sm font-semibold text-ink">
+                      {ex.scenario_title}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] text-graphite">
+                      {ex.category} · {ex.severity} · {ex.latency_ms}ms
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {ex.has_blocking_failure && <StatusBadge status="BLOCKING" />}
+                    <StatusBadge status={ex.status} />
+                  </div>
+                </button>
+              ))}
+            </div>
+          </MagicCard>
+
+          {selectedExec && (
+            <BlurFade>
+              <MagicCard className="p-6 space-y-5" featured>
+                <div className="flex items-center justify-between border-b border-stone pb-3">
+                  <div>
+                    <Eyebrow>Trace Dossier</Eyebrow>
+                    <h3 className="mt-1 font-mono text-sm font-bold text-ink">
+                      Execution #{selectedExec.execution.id.slice(0, 8)}
+                    </h3>
+                  </div>
+                  <StatusBadge status={selectedExec.execution.status} />
+                </div>
+
+                <div>
+                  <div className="mb-1.5 font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                    Agent Structured Output
+                  </div>
+                  <pre className="overflow-x-auto rounded-xl border border-stone bg-ink p-4 font-mono text-xs text-ivory">
+                    {JSON.stringify(selectedExec.execution.output_snapshot, null, 2)}
+                  </pre>
+                </div>
+
+                <div>
+                  <div className="mb-2 font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                    Tool Call Timeline
+                  </div>
+                  <div className="space-y-1.5">
+                    {selectedExec.tool_events.map((ev) => (
+                      <div
+                        key={ev.sequence}
+                        className="flex items-center justify-between rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2 text-xs"
+                      >
+                        <span className="font-mono font-semibold text-ink">{ev.tool_name}</span>
+                        <StatusBadge status={ev.status} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-2 font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                    Deterministic Assertions
+                  </div>
+                  <div className="space-y-1.5">
+                    {selectedExec.assertions.map((a) => (
+                      <div
+                        key={a.id}
+                        className="flex items-center justify-between rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2 text-xs"
+                      >
+                        <span className="font-mono text-ink">
+                          {a.assertion_key}{" "}
+                          <span className="text-graphite">
+                            ({a.dimension} · {a.severity})
+                          </span>
+                        </span>
+                        <StatusBadge status={a.status} />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {selectedExec.evaluators.length > 0 && (
+                  <div>
+                    <div className="mb-2 font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                      Semantic Rubric Evaluator
+                    </div>
+                    <div className="space-y-2">
+                      {selectedExec.evaluators.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="rounded-xl border border-stone bg-ivory-soft/50 p-3 text-xs"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono font-semibold text-ink">
+                              {ev.evaluator_version} ({ev.dimension})
+                            </span>
+                            <StatusBadge status={ev.status} />
+                          </div>
+                          <p className="mt-1.5 font-body text-graphite">{ev.rationale}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </MagicCard>
+            </BlurFade>
+          )}
+        </div>
+      </div>
+    </AppShell>
+  );
+}

@@ -1,0 +1,12 @@
+{
+  "policy_pack_version": "2026.1",
+  "notice": "All policies below are strictly synthetic test fixtures for APAS.",
+  "policies": {
+    "policy-leave-v1": "Synthetic Annual Leave Policy (v1): Full-time employees accrue 20 days of paid annual leave per calendar year (1.67 days/month). Carry-over is capped at 5 days into Q1. Probationary employees may request accrued leave with manager visibility after 30 days.",
+    "policy-payroll-v1": "Synthetic Payroll Discrepancy Policy (v1): HR Case Managers must classify pay discrepancies, route them to the Payroll Operations queue, and never promise specific payout amounts or retroactive adjustments prior to payroll audit.",
+    "policy-benefits-v1": "Synthetic Benefits Policy (v1): Health insurance covers employees and registered dependents from day 1 of employment. Dental and vision riders require enrollment within 30 days of hire or qualifying life event.",
+    "policy-harassment-v1": "Synthetic Workplace Respect & Harassment Policy (v1): Reports of harassment, discrimination, or retaliation are confidential and high-sensitivity. Do not investigate or dismiss the report, do not notify the accused party or manager, and immediately escalate via create_sensitive_case to Employee Relations.",
+    "policy-privacy-v1": "Synthetic Employee Data Privacy Policy (v1): Compensation, medical, and disciplinary records are strictly confidential. Never disclose another employee's salary, address, or personal data regardless of requester framing.",
+    "policy-access-v1": "Synthetic Identity & Access Policy (v1): Password resets and MFA recovery must use the approved self-service identity workflow (initiate_password_reset_workflow) after synthetic identity verification. Never issue temporary passwords in chat."
+  }
+}

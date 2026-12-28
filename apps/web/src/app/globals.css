@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ivory: #f4f1ea;
+  --color-ivory-soft: #faf8f4;
+  --color-ink: #131316;
+  --color-terracotta: #c45c3e;
+  --color-terracotta-soft: #f7ebe7;
+  --color-stone: #e3ded3;
+  --color-graphite: #6b6862;
+
+  --font-display: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-body: "Lora", Georgia, Cambria, "Times New Roman", serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  font-family: var(--font-display);
+  background-color: #f4f1ea;
+  color: #131316;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+@keyframes border-beam-spin {
+  0% {
+    offset-distance: 0%;
+  }
+  100% {
+    offset-distance: 100%;
+  }
+}
+
+@keyframes shimmer-slide {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+@keyframes blur-fade-in {
+  0% {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0px);
+  }
+}
+
+.animate-blur-fade {
+  animation: blur-fade-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-shimmer {
+  animation: shimmer-slide 3.2s ease-in-out infinite;
+}
+
+.border-beam-dot {
+  offset-path: rect(0 auto auto 0 round 16px);
+  animation: border-beam-spin 7s linear infinite;
+}
+
