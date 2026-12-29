@@ -7,8 +7,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.llm.provider import get_llm_judge_provider
 from app.api.v1 import agents, auth, organizations, runs, scenarios
-from app.core.config import get_settings
+from app.core.config import get_settings, validate_runtime_security
 from app.core.errors import ApasError, apas_exception_handler, validation_exception_handler
 from app.core.http_client import close_http_client
 from app.core.logging import configure_logging, correlation_id_var
@@ -22,6 +23,8 @@ configure_logging()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    validate_runtime_security(get_settings())
+    get_llm_judge_provider(log_selection=True)
     # Ensure schema exists for rapid local SQLite development; PostgreSQL uses Alembic migrations.
     if settings.database_url.startswith("sqlite"):
         async with engine.begin() as conn:
