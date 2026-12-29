@@ -1,12 +1,13 @@
 import re
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import ApasError
 from app.core.permissions import AUTH_COOKIE_NAME, Role, get_current_user
+from app.core.rate_limit import enforce_auth_rate_limit, get_client_ip
 from app.core.security import create_access_token, hash_password, verify_password
 from app.db.models import Membership, Organization, User
 from app.db.session import get_db
@@ -37,9 +38,11 @@ def _set_session_cookie(response: Response, token: str) -> None:
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 async def register(
     payload: RegisterRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    enforce_auth_rate_limit("register:ip", get_client_ip(request))
     existing = await db.scalar(select(User).where(User.email == payload.email.lower()))
     if existing is not None:
         raise ApasError(status.HTTP_409_CONFLICT, "EMAIL_EXISTS", "An account with this email already exists.")
@@ -105,10 +108,14 @@ async def register(
 @router.post("/login")
 async def login(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    user = await db.scalar(select(User).where(User.email == payload.email.lower()))
+    normalized_email = payload.email.lower()
+    enforce_auth_rate_limit("login:ip", get_client_ip(request))
+    enforce_auth_rate_limit("login:email", normalized_email)
+    user = await db.scalar(select(User).where(User.email == normalized_email))
     if user is None or not verify_password(payload.password, user.password_hash):
         raise ApasError(status.HTTP_401_UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password.")
     if user.status != "active":
