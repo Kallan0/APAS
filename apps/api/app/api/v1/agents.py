@@ -9,6 +9,7 @@ from app.adapters.agents.http_agent import HttpAgentAdapter
 from app.core.errors import ApasError
 from app.core.permissions import ActorContext, Capability, get_actor_context, require_capability
 from app.core.security import decrypt_secret, encrypt_secret
+from app.core.url_safety import UnsafeEndpointUrlError, validate_external_endpoint_url
 from app.db.models import (
     Agent,
     AgentVersion,
@@ -23,6 +24,7 @@ from app.schemas.api import (
     CreateAgentRequest,
     CreateAgentVersionRequest,
     CreateProbationDecisionRequest,
+    ProbeConnectionRequest,
 )
 from app.services.audit_service import record_audit_event
 from app.services.scorecard_service import compare_runs, compute_run_scorecard
@@ -244,6 +246,23 @@ async def create_agent_version(
             f"Version '{payload.version}' already exists for this agent and versions are immutable.",
         )
 
+    validated_endpoint_url = payload.endpoint_url
+    if payload.adapter_type == "http":
+        if not payload.endpoint_url:
+            raise ApasError(
+                status.HTTP_400_BAD_REQUEST,
+                "INVALID_ENDPOINT_URL",
+                "HTTP agent versions require a valid endpoint_url.",
+            )
+        try:
+            validated_endpoint_url = validate_external_endpoint_url(payload.endpoint_url)
+        except UnsafeEndpointUrlError as exc:
+            raise ApasError(
+                status.HTTP_400_BAD_REQUEST,
+                "INVALID_ENDPOINT_URL",
+                str(exc),
+            ) from exc
+
     secret_id: str | None = None
     if payload.auth_secret:
         secret = IntegrationSecret(
@@ -280,7 +299,7 @@ async def create_agent_version(
         tool_manifest=payload.tool_manifest,
         policy_snapshot_ref=payload.policy_snapshot_ref,
         release_notes=payload.release_notes,
-        endpoint_url=payload.endpoint_url,
+        endpoint_url=validated_endpoint_url,
         secret_id=secret_id,
         created_by=actor.user.id,
     )
@@ -324,6 +343,36 @@ async def create_agent_version(
     )
     await db.commit()
     return _version_to_out(version)
+
+
+@router.post("/agents/probe-connection")
+async def probe_agent_connection(
+    payload: ProbeConnectionRequest,
+    _actor: ActorContext = Depends(require_capability(Capability.MANAGE_AGENTS)),
+) -> dict:
+    """Send 1 synthetic sample prompt to preview response keys before saving a version."""
+    try:
+        safe_url = validate_external_endpoint_url(payload.endpoint_url)
+    except UnsafeEndpointUrlError as exc:
+        raise ApasError(
+            status.HTTP_400_BAD_REQUEST,
+            "INVALID_ENDPOINT_URL",
+            str(exc),
+        ) from exc
+
+    adapter = HttpAgentAdapter(
+        endpoint_url=safe_url,
+        auth_header_value=payload.auth_secret,
+        auth_type=payload.auth_type,
+        auth_header_name=payload.auth_header_name,
+        model_name=payload.model,
+    )
+    return await adapter.probe_sample(
+        sample_message=payload.sample_message,
+        connection_preset=payload.connection_preset,
+        allowed_tools=payload.allowed_tools,
+        system_prompt=payload.system_prompt,
+    )
 
 
 @router.post("/agents/{agent_id}/versions/{version_id}/health-check")
@@ -371,9 +420,13 @@ async def check_agent_version_health(
         if secret_row is not None:
             auth_secret = decrypt_secret(secret_row.encrypted_value)
 
+    cfg = version.config_json or {}
     adapter = HttpAgentAdapter(
         endpoint_url=version.endpoint_url,
         auth_header_value=auth_secret,
+        auth_type=str(cfg.get("auth_type") or "raw"),
+        auth_header_name=str(cfg.get("auth_header_name") or "X-API-Key"),
+        model_name=version.model,
     )
     result = await adapter.check_health()
     return {"adapter_type": "http", **result}

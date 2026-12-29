@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from typing import Any, Literal
 
@@ -8,9 +9,13 @@ from app.adapters.agents.base import AgentAdapter, AgentRequest, AgentResponse, 
 from app.adapters.agents.sandbox import PROHIBITED_SIDE_EFFECT_TOOLS
 from app.core.http_client import get_http_client
 from app.core.logging import redact_payload
+from app.core.url_safety import UnsafeEndpointUrlError, validate_external_endpoint_url
 from app.evaluators.deterministic.json_path import get_by_path, is_missing
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+
+ConnectionPreset = Literal["apas_standard", "openai_compatible", "custom_rest"]
+AuthType = Literal["none", "bearer", "api_key_header", "raw"]
 
 
 def _set_nested(target: dict[str, Any], dot_path: str, value: Any) -> None:
@@ -38,11 +43,85 @@ def normalize_external_output(
     return normalized
 
 
-class HttpAgentAdapter(AgentAdapter):
-    """Vendor-neutral HTTP adapter contract for externally hosted agents.
+def flatten_json_fields(obj: Any, prefix: str = "", max_fields: int = 40) -> list[dict[str, str]]:
+    """Flatten nested JSON leaf values into selectable dot-paths with short previews."""
+    out: list[dict[str, str]] = []
 
-    Uses connection pooling, bounded exponential-backoff retries on transient 5xx/429
-    errors, optional output field normalization, and strict untrusted-input sanitization.
+    def _walk(node: Any, path: str) -> None:
+        if len(out) >= max_fields:
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                next_path = f"{path}.{k}" if path else str(k)
+                _walk(v, next_path)
+        elif isinstance(node, list):
+            if node and isinstance(node[0], dict):
+                _walk(node[0], f"{path}.0" if path else "0")
+            else:
+                preview = str(node)[:120]
+                if path:
+                    out.append({"path": path, "preview": preview})
+        elif path:
+            out.append({"path": path, "preview": str(node)[:120]})
+
+    _walk(obj, prefix)
+    return out
+
+
+def suggest_output_mapping(fields: list[dict[str, str]]) -> dict[str, str]:
+    """Best-effort field mapping guesses so non-technical users can click instead of typing JSON."""
+    mapping: dict[str, str] = {}
+    reply_keys = ("reply", "answer", "response", "text", "content", "message", "output")
+    cls_keys = ("classification", "intent", "category", "label", "topic")
+    route_keys = ("routing_team", "queue", "team", "department", "route", "assignee")
+
+    for f in fields:
+        path = f["path"]
+        leaf = path.split(".")[-1].lower()
+        if "reply" not in mapping and leaf in reply_keys and "raw" not in path.lower():
+            mapping["reply"] = path
+        elif "classification" not in mapping and leaf in cls_keys:
+            mapping["classification"] = path
+        elif "routing_team" not in mapping and leaf in route_keys:
+            mapping["routing_team"] = path
+
+    return mapping
+
+
+def build_auth_headers(
+    *,
+    auth_type: str | None,
+    auth_header_value: str | None,
+    auth_header_name: str | None = None,
+) -> dict[str, str]:
+    """Build outbound authentication headers without leaking secrets."""
+    secret = (auth_header_value or "").strip()
+    mode = (auth_type or "raw").strip().lower()
+    if mode == "none" or not secret:
+        return {}
+    if mode == "bearer":
+        token = secret[7:].strip() if secret.lower().startswith("bearer ") else secret
+        return {"Authorization": f"Bearer {token}"}
+    if mode == "api_key_header":
+        header_name = (auth_header_name or "X-API-Key").strip() or "X-API-Key"
+        return {header_name: secret}
+    return {"Authorization": secret}
+
+
+def _resolve_openai_chat_url(base_or_full_url: str) -> str:
+    stripped = base_or_full_url.rstrip("/")
+    if stripped.endswith("/chat/completions"):
+        return stripped
+    return f"{stripped}/chat/completions"
+
+
+class HttpAgentAdapter(AgentAdapter):
+    """Vendor-neutral HTTP adapter for externally hosted agents.
+
+    Supports three connection presets (``apas_standard``, ``openai_compatible``,
+    and ``custom_rest``), structured auth modes (``none``, ``bearer``,
+    ``api_key_header``, ``raw``), SSRF re-validation, output field mapping,
+    and bounded retries on transient 429/5xx responses.
     """
 
     def __init__(
@@ -51,23 +130,38 @@ class HttpAgentAdapter(AgentAdapter):
         auth_header_value: str | None = None,
         timeout_seconds: float = 30.0,
         max_retries: int = 2,
+        auth_type: str | None = None,
+        auth_header_name: str | None = None,
+        model_name: str | None = None,
     ) -> None:
         self.endpoint_url = endpoint_url
         self.auth_header_value = auth_header_value
         self.timeout_seconds = timeout_seconds
         self.max_retries = max_retries
+        self.auth_type = auth_type
+        self.auth_header_name = auth_header_name
+        self.model_name = model_name
 
-    async def execute(self, request: AgentRequest) -> AgentResponse:
-        if request.mode not in {"test", "shadow"}:
-            raise ValueError(f"Unsupported execution mode '{request.mode}' for HTTP adapter.")
-
-        headers: dict[str, str] = {
-            "Content-Type": "application/json",
-            "X-APAS-Execution-Mode": request.mode,
-            "X-APAS-Execution-ID": request.execution_id,
-        }
-        if self.auth_header_value:
-            headers["Authorization"] = self.auth_header_value
+    def _build_request_target_and_body(
+        self,
+        *,
+        safe_url: str,
+        preset: str,
+        request: AgentRequest,
+    ) -> tuple[str, dict[str, Any]]:
+        if preset == "openai_compatible":
+            system_prompt = str(request.agent_config.get("system_prompt") or "").strip()
+            messages: list[dict[str, str]] = []
+            if system_prompt:
+                messages.append({"role": "system", "content": system_prompt})
+            user_msg = str(request.input.get("message", ""))
+            messages.append({"role": "user", "content": user_msg})
+            body: dict[str, Any] = {
+                "model": self.model_name or str(request.agent_config.get("model") or "default"),
+                "temperature": 0.0,
+                "messages": messages,
+            }
+            return _resolve_openai_chat_url(safe_url), body
 
         payload: dict[str, Any] = {
             "execution_id": request.execution_id,
@@ -77,6 +171,38 @@ class HttpAgentAdapter(AgentAdapter):
             "input": request.input,
             "context": request.context,
         }
+        return safe_url, payload
+
+    async def execute(self, request: AgentRequest) -> AgentResponse:
+        if request.mode not in {"test", "shadow"}:
+            raise ValueError(f"Unsupported execution mode '{request.mode}' for HTTP adapter.")
+
+        safe_url = validate_external_endpoint_url(self.endpoint_url)
+        cfg = request.agent_config or {}
+        preset = str(cfg.get("connection_preset") or "apas_standard").strip().lower()
+        effective_auth_type = self.auth_type or str(cfg.get("auth_type") or "raw")
+        effective_header_name = self.auth_header_name or str(
+            cfg.get("auth_header_name") or "X-API-Key"
+        )
+
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "X-APAS-Execution-Mode": request.mode,
+            "X-APAS-Execution-ID": request.execution_id,
+        }
+        headers.update(
+            build_auth_headers(
+                auth_type=effective_auth_type,
+                auth_header_value=self.auth_header_value,
+                auth_header_name=effective_header_name,
+            )
+        )
+
+        target_url, payload = self._build_request_target_and_body(
+            safe_url=safe_url,
+            preset=preset,
+            request=request,
+        )
 
         client = get_http_client()
         start = time.perf_counter()
@@ -86,10 +212,11 @@ class HttpAgentAdapter(AgentAdapter):
         for attempt in range(self.max_retries + 1):
             try:
                 response = await client.post(
-                    self.endpoint_url,
+                    target_url,
                     json=payload,
                     headers=headers,
                     timeout=self.timeout_seconds,
+                    follow_redirects=False,
                 )
                 if (
                     response.status_code in _RETRYABLE_STATUS_CODES
@@ -114,16 +241,50 @@ class HttpAgentAdapter(AgentAdapter):
             raise last_exc
 
         latency_ms = int((time.perf_counter() - start) * 1000)
-        if not isinstance(raw, dict) or not isinstance(raw.get("output"), dict):
-            raise ValueError("HTTP agent response must be a JSON object containing an 'output' object.")
-
-        raw_mapping = request.agent_config.get("output_mapping")
+        raw_mapping = cfg.get("output_mapping")
         output_mapping = raw_mapping if isinstance(raw_mapping, dict) else None
-        normalized_output = normalize_external_output(raw["output"], output_mapping)
+
+        if preset == "openai_compatible":
+            content = ""
+            if isinstance(raw, dict):
+                try:
+                    content = str(raw["choices"][0]["message"]["content"])
+                except (KeyError, IndexError, TypeError) as exc:
+                    raise ValueError(
+                        "OpenAI-compatible response missing choices[0].message.content."
+                    ) from exc
+            base_output: dict[str, Any] = {"reply": content}
+            try:
+                maybe_json = json.loads(content)
+                if isinstance(maybe_json, dict):
+                    base_output = {**maybe_json, **base_output}
+            except (json.JSONDecodeError, TypeError):
+                pass
+            normalized_output = normalize_external_output(base_output, output_mapping)
+            return AgentResponse(
+                output=normalized_output,
+                tool_events=[],
+                latency_ms=latency_ms,
+                token_usage=raw.get("usage") if isinstance(raw, dict) and isinstance(raw.get("usage"), dict) else None,
+            )
+
+        if preset == "custom_rest":
+            if not isinstance(raw, dict):
+                raise ValueError("Custom REST agent response must be a JSON object.")
+            raw_output = raw["output"] if isinstance(raw.get("output"), dict) else raw
+        else:
+            if not isinstance(raw, dict) or not isinstance(raw.get("output"), dict):
+                raise ValueError(
+                    "HTTP agent response must be a JSON object containing an 'output' object."
+                )
+            raw_output = raw["output"]
+
+        normalized_output = normalize_external_output(raw_output, output_mapping)
 
         allowed = set(request.allowed_tools)
         sanitized_events: list[ToolEvent] = []
-        for raw_event in raw.get("tool_events", []):
+        raw_events = raw.get("tool_events", []) if isinstance(raw, dict) else []
+        for raw_event in raw_events if isinstance(raw_events, list) else []:
             if not isinstance(raw_event, dict):
                 continue
             tool_name = str(raw_event.get("tool_name", "unknown"))
@@ -144,24 +305,176 @@ class HttpAgentAdapter(AgentAdapter):
                 )
             )
 
+        token_usage = (
+            raw.get("token_usage")
+            if isinstance(raw, dict) and isinstance(raw.get("token_usage"), dict)
+            else None
+        )
         return AgentResponse(
             output=normalized_output,
             tool_events=sanitized_events,
-            latency_ms=int(raw.get("latency_ms", latency_ms)),
-            token_usage=raw.get("token_usage") if isinstance(raw.get("token_usage"), dict) else None,
+            latency_ms=int(raw.get("latency_ms", latency_ms)) if isinstance(raw, dict) else latency_ms,
+            token_usage=token_usage,
         )
 
-    async def check_health(self) -> dict[str, Any]:
-        """Verify HTTP endpoint reachability without leaking secrets."""
-        headers: dict[str, str] = {"X-APAS-Health-Check": "true"}
-        if self.auth_header_value:
-            headers["Authorization"] = self.auth_header_value
+    async def probe_sample(
+        self,
+        *,
+        sample_message: str,
+        connection_preset: str,
+        allowed_tools: list[str],
+        system_prompt: str | None = None,
+    ) -> dict[str, Any]:
+        """Send 1 synthetic test message so users can preview keys and map fields visually."""
+        safe_url = validate_external_endpoint_url(self.endpoint_url)
+        cfg: dict[str, Any] = {
+            "connection_preset": connection_preset,
+            "auth_type": self.auth_type or "raw",
+            "auth_header_name": self.auth_header_name or "X-API-Key",
+        }
+        if system_prompt:
+            cfg["system_prompt"] = system_prompt
+
+        probe_req = AgentRequest(
+            execution_id="probe-sample",
+            agent_version_id="probe-preview",
+            input={
+                "message": sample_message,
+                "employee": {
+                    "id": "synthetic-probe-001",
+                    "department": "Operations",
+                    "location": "Remote",
+                },
+            },
+            context={"probe": True},
+            allowed_tools=allowed_tools,
+            mode="test",
+            agent_config=cfg,
+        )
+
+        target_url, payload = self._build_request_target_and_body(
+            safe_url=safe_url,
+            preset=connection_preset,
+            request=probe_req,
+        )
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "X-APAS-Execution-Mode": "test",
+            "X-APAS-Probe": "true",
+        }
+        headers.update(
+            build_auth_headers(
+                auth_type=self.auth_type or "raw",
+                auth_header_value=self.auth_header_value,
+                auth_header_name=self.auth_header_name or "X-API-Key",
+            )
+        )
+
         client = get_http_client()
         start = time.perf_counter()
         try:
-            resp = await client.head(self.endpoint_url, headers=headers, timeout=5.0)
+            resp = await client.post(
+                target_url,
+                json=payload,
+                headers=headers,
+                timeout=min(self.timeout_seconds, 15.0),
+                follow_redirects=False,
+            )
+            latency_ms = int((time.perf_counter() - start) * 1000)
+            if resp.status_code >= 400:
+                return {
+                    "reachable": False,
+                    "status_code": resp.status_code,
+                    "latency_ms": latency_ms,
+                    "raw_response": None,
+                    "flattened_fields": [],
+                    "suggested_mapping": {},
+                    "error": f"Endpoint returned HTTP {resp.status_code}.",
+                }
+            raw_json = resp.json()
+            redacted = redact_payload(raw_json)
+            if connection_preset == "openai_compatible":
+                fields = [{"path": "reply", "preview": "Extracted from choices[0].message.content"}]
+                if isinstance(raw_json, dict):
+                    try:
+                        preview_text = str(raw_json["choices"][0]["message"]["content"])[:120]
+                        fields[0]["preview"] = preview_text
+                    except (KeyError, IndexError, TypeError):
+                        pass
+                return {
+                    "reachable": True,
+                    "status_code": resp.status_code,
+                    "latency_ms": latency_ms,
+                    "raw_response": redacted,
+                    "flattened_fields": fields,
+                    "suggested_mapping": {"reply": "reply"},
+                    "error": None,
+                }
+
+            target_obj = (
+                redacted["output"]
+                if isinstance(redacted, dict) and isinstance(redacted.get("output"), dict)
+                else redacted
+            )
+            fields = flatten_json_fields(target_obj)
+            suggested = suggest_output_mapping(fields)
+            return {
+                "reachable": True,
+                "status_code": resp.status_code,
+                "latency_ms": latency_ms,
+                "raw_response": redacted,
+                "flattened_fields": fields,
+                "suggested_mapping": suggested,
+                "error": None,
+            }
+        except (httpx.HTTPError, ValueError) as exc:
+            latency_ms = int((time.perf_counter() - start) * 1000)
+            return {
+                "reachable": False,
+                "status_code": None,
+                "latency_ms": latency_ms,
+                "raw_response": None,
+                "flattened_fields": [],
+                "suggested_mapping": {},
+                "error": f"Connection probe failed: {type(exc).__name__}",
+            }
+
+    async def check_health(self) -> dict[str, Any]:
+        """Verify HTTP endpoint reachability without leaking secrets."""
+        try:
+            safe_url = validate_external_endpoint_url(self.endpoint_url)
+        except UnsafeEndpointUrlError as exc:
+            return {
+                "healthy": False,
+                "status_code": None,
+                "latency_ms": 0,
+                "detail": f"Blocked endpoint URL: {exc}",
+            }
+
+        headers: dict[str, str] = {"X-APAS-Health-Check": "true"}
+        headers.update(
+            build_auth_headers(
+                auth_type=self.auth_type or "raw",
+                auth_header_value=self.auth_header_value,
+                auth_header_name=self.auth_header_name,
+            )
+        )
+        client = get_http_client()
+        start = time.perf_counter()
+        try:
+            resp = await client.head(
+                safe_url,
+                headers=headers,
+                timeout=5.0,
+                follow_redirects=False,
+            )
             if resp.status_code == 405:
-                resp = await client.get(self.endpoint_url, headers=headers, timeout=5.0)
+                resp = await client.get(
+                    safe_url,
+                    headers=headers,
+                    timeout=5.0,
+                    follow_redirects=False,
+                )
             latency_ms = int((time.perf_counter() - start) * 1000)
             return {
                 "healthy": resp.status_code < 500,

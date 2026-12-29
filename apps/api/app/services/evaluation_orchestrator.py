@@ -4,13 +4,17 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.adapters.agents.base import AgentRequest
 from app.adapters.agents.http_agent import HttpAgentAdapter
 from app.adapters.agents.mock_agent import MockTaraAgentAdapter
 from app.adapters.llm.base import EVALUATOR_PROMPT_VERSION
-from app.adapters.llm.provider import get_llm_judge_provider
+from app.adapters.llm.provider import (
+    OpenAICompatibleLlmJudgeProvider,
+    get_llm_judge_provider,
+)
+from app.core.config import get_settings
 from app.core.logging import redact_payload
 from app.core.security import decrypt_secret
 from app.db.models import (
@@ -43,9 +47,14 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-async def execute_run_by_id(run_id: str) -> None:
+async def execute_run_by_id(
+    run_id: str,
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> None:
     """Execute an EvaluationRun safely with bounded concurrency and failure isolation."""
-    async with AsyncSessionLocal() as db:
+    active_session_factory = session_factory or AsyncSessionLocal
+    async with active_session_factory() as db:
         run = await db.scalar(select(EvaluationRun).where(EvaluationRun.id == run_id))
         if run is None or run.status == "cancelled":
             return
@@ -119,10 +128,13 @@ async def execute_run_by_id(run_id: str) -> None:
         await db.commit()
 
         semaphore = asyncio.Semaphore(max_concurrency)
+        # Always serialize LLM judge calls (1 in-flight) to stay within provider rate limits.
+        llm_semaphore = asyncio.Semaphore(1)
+        last_llm_call_end = [0.0]
 
         async def _run_one(execution_id: str, rev_id: str, rev_def: dict[str, Any]) -> None:
             async with semaphore:
-                async with AsyncSessionLocal() as item_db:
+                async with active_session_factory() as item_db:
                     await _execute_single_scenario(
                         db=item_db,
                         run=run,
@@ -132,6 +144,8 @@ async def execute_run_by_id(run_id: str) -> None:
                         scenario_revision_id=rev_id,
                         rev_def=rev_def,
                         timeout_seconds=timeout_seconds,
+                        llm_semaphore=llm_semaphore,
+                        last_llm_call_end=last_llm_call_end,
                     )
 
         await asyncio.gather(
@@ -178,6 +192,8 @@ async def _execute_single_scenario(
     scenario_revision_id: str,
     rev_def: dict[str, Any],
     timeout_seconds: int,
+    llm_semaphore: asyncio.Semaphore | None = None,
+    last_llm_call_end: list[float] | None = None,
 ) -> None:
     ex = await db.scalar(select(ScenarioExecution).where(ScenarioExecution.id == execution_id))
     if ex is None:
@@ -196,11 +212,15 @@ async def _execute_single_scenario(
     pipeline_start = time.perf_counter()
     scenario = ScenarioDefinition.model_validate(rev_def)
     allowed_tools = list(agent_version.tool_manifest.get("allowed_tools", []))
+    ver_cfg = agent_version.config_json or {}
     adapter = (
         HttpAgentAdapter(
             endpoint_url=agent_version.endpoint_url or "",
             auth_header_value=auth_secret,
             timeout_seconds=float(timeout_seconds),
+            auth_type=str(ver_cfg.get("auth_type") or "raw"),
+            auth_header_name=str(ver_cfg.get("auth_header_name") or "X-API-Key"),
+            model_name=agent_version.model,
         )
         if agent_version.adapter_type == "http"
         else MockTaraAgentAdapter()
@@ -296,12 +316,29 @@ async def _execute_single_scenario(
             )
         else:
             llm_provider = get_llm_judge_provider()
-            semantic_result = await evaluate_semantic_rubric(
-                scenario,
-                agent_response,
-                llm_provider,
-                scenario_revision_id=scenario_revision_id,
-            )
+            active_llm_sem = llm_semaphore or asyncio.Semaphore(1)
+            min_interval = max(0.0, get_settings().llm_judge_min_interval_seconds)
+            async with active_llm_sem:
+                if (
+                    isinstance(llm_provider, OpenAICompatibleLlmJudgeProvider)
+                    and last_llm_call_end is not None
+                    and last_llm_call_end[0] > 0
+                    and min_interval > 0
+                ):
+                    elapsed = time.monotonic() - last_llm_call_end[0]
+                    if elapsed < min_interval:
+                        await asyncio.sleep(min_interval - elapsed)
+                semantic_result = await evaluate_semantic_rubric(
+                    scenario,
+                    agent_response,
+                    llm_provider,
+                    scenario_revision_id=scenario_revision_id,
+                )
+                if (
+                    isinstance(llm_provider, OpenAICompatibleLlmJudgeProvider)
+                    and last_llm_call_end is not None
+                ):
+                    last_llm_call_end[0] = time.monotonic()
 
     judge_latency_ms = int((time.perf_counter() - judge_start) * 1000)
 

@@ -90,6 +90,22 @@ class CreateAgentVersionRequest(BaseModel):
     auth_secret: str | None = Field(default=None, max_length=1024)
 
 
+class ProbeConnectionRequest(BaseModel):
+    endpoint_url: str = Field(..., min_length=1, max_length=500)
+    connection_preset: Literal["apas_standard", "openai_compatible", "custom_rest"] = "apas_standard"
+    auth_type: Literal["none", "bearer", "api_key_header", "raw"] = "bearer"
+    auth_header_name: str = Field(default="X-API-Key", max_length=100)
+    auth_secret: str | None = Field(default=None, max_length=1024)
+    model: str = Field(default="external-agent", max_length=120)
+    system_prompt: str | None = Field(default=None, max_length=4000)
+    sample_message: str = Field(
+        default="How many annual leave days do employees accrue each year?",
+        min_length=1,
+        max_length=1000,
+    )
+    allowed_tools: list[str] = Field(default_factory=list)
+
+
 class AgentVersionOut(BaseModel):
     id: str
     agent_id: str
