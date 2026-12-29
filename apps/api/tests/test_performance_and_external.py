@@ -1,4 +1,5 @@
 import json
+import socket
 from pathlib import Path
 
 import httpx
@@ -51,7 +52,16 @@ def test_normalize_external_output_maps_arbitrary_schema() -> None:
 
 
 @pytest.mark.asyncio
-async def test_http_adapter_retries_transient_503_and_normalizes_output() -> None:
+async def test_http_adapter_retries_transient_503_and_normalizes_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
     calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
