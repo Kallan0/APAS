@@ -8,11 +8,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.permissions import Role
 from app.core.security import hash_password
 from app.db.models import Membership, Organization, User
 from app.db.session import AsyncSessionLocal, Base, engine
 from app.services.seed_service import seed_hr_case_manager_demo
+
+ALLOWED_SEED_ENVIRONMENTS = frozenset({"development", "dev", "local", "test"})
 
 DEV_USERS = [
     ("admin@acme-hr.example", "Acme Org Admin", Role.ORG_ADMIN.value, "ApasTest123!"),
@@ -24,6 +27,12 @@ DEV_USERS = [
 
 
 async def main() -> None:
+    env = get_settings().environment.strip().lower()
+    if env not in ALLOWED_SEED_ENVIRONMENTS:
+        raise RuntimeError(
+            f"Refusing to run seed_dev.py in environment '{env}'. "
+            f"Allowed environments: {sorted(ALLOWED_SEED_ENVIRONMENTS)}."
+        )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
