@@ -1,7 +1,7 @@
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.llm.base import EVALUATOR_PROMPT_VERSION
@@ -18,6 +18,7 @@ from app.db.models import (
     ScenarioExecution,
     ScenarioRevision,
     Suite,
+    SuiteItem,
     ToolEventRecord,
 )
 from app.db.session import get_db
@@ -159,6 +160,13 @@ async def get_run(
     ).all()
     total = len(exec_statuses)
     completed_count = sum(1 for st in exec_statuses if st not in {"queued", "running"})
+    if total == 0 and run.status in {"queued", "running"}:
+        total = int(
+            await db.scalar(
+                select(func.count(SuiteItem.id)).where(SuiteItem.suite_id == run.suite_id)
+            )
+            or 0
+        )
 
     # Reuse materialized scorecard for completed runs to avoid recomputing on every read
     if (

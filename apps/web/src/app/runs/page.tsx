@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Play } from "lucide-react";
 import { useApas } from "@/components/ApasContext";
 import { AppShell, StatusBadge } from "@/components/AppShell";
@@ -68,6 +68,12 @@ export default function RunsPage() {
   const [executions, setExecutions] = useState<ExecutionSummary[]>([]);
   const [selectedExec, setSelectedExec] = useState<ExecutionDetail | null>(null);
   const [starting, setStarting] = useState(false);
+  const activeRunIdRef = useRef("");
+  const detailReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    activeRunIdRef.current = selectedRunId;
+  }, [selectedRunId]);
 
   const loadBase = useCallback(async () => {
     if (!activeOrg) return;
@@ -82,46 +88,57 @@ export default function RunsPage() {
     setSuites(suiteList);
     setRuns(runList);
 
-    if (allVers.length > 0 && !selectedVersionId) setSelectedVersionId(allVers[0].id);
-    if (suiteList.length > 0 && !selectedSuiteId) setSelectedSuiteId(suiteList[0].id);
-    if (runList.length > 0 && !selectedRunId) setSelectedRunId(runList[0].id);
-  }, [activeOrg, selectedRunId, selectedSuiteId, selectedVersionId]);
+    if (allVers.length > 0) setSelectedVersionId((prev) => prev || allVers[0].id);
+    if (suiteList.length > 0) setSelectedSuiteId((prev) => prev || suiteList[0].id);
+    if (runList.length > 0) setSelectedRunId((prev) => prev || runList[0].id);
+  }, [activeOrg]);
 
-  const loadRunDetail = useCallback(async () => {
-    if (!activeOrg || !selectedRunId) return;
-    const [runRes, execRes] = await Promise.all([
-      apiFetch<{
-        run: EvaluationRun;
-        scorecard: Scorecard;
-        progress?: { completed: number; total: number };
-      }>(`/runs/${selectedRunId}`, {
-        orgId: activeOrg.id,
-      }),
-      apiFetch<{ items: ExecutionSummary[] }>(`/runs/${selectedRunId}/executions?limit=100`, {
-        orgId: activeOrg.id,
-      }),
-    ]);
-    setActiveRun(runRes.run);
-    setScorecard(runRes.scorecard);
-    setProgress(runRes.progress ?? null);
-    setExecutions(execRes.items);
-  }, [activeOrg, selectedRunId]);
+  const loadRunDetail = useCallback(
+    async (runIdOverride?: string) => {
+      const targetRunId = runIdOverride ?? activeRunIdRef.current;
+      if (!activeOrg || !targetRunId) return;
+      const reqSeq = ++detailReqSeqRef.current;
+      const [runRes, execRes] = await Promise.all([
+        apiFetch<{
+          run: EvaluationRun;
+          scorecard: Scorecard;
+          progress?: { completed: number; total: number };
+        }>(`/runs/${targetRunId}`, {
+          orgId: activeOrg.id,
+        }),
+        apiFetch<{ items: ExecutionSummary[] }>(`/runs/${targetRunId}/executions?limit=100`, {
+          orgId: activeOrg.id,
+        }),
+      ]);
+      // Discard stale responses if the user switched or started another run in the meantime.
+      if (reqSeq !== detailReqSeqRef.current || activeRunIdRef.current !== targetRunId) {
+        return;
+      }
+      setActiveRun(runRes.run);
+      setScorecard(runRes.scorecard);
+      setProgress(runRes.progress ?? null);
+      setExecutions(execRes.items);
+    },
+    [activeOrg]
+  );
 
   useEffect(() => {
     void loadBase();
   }, [loadBase]);
 
   useEffect(() => {
-    void loadRunDetail();
-  }, [loadRunDetail]);
+    if (!selectedRunId) return;
+    void loadRunDetail(selectedRunId);
+  }, [loadRunDetail, selectedRunId]);
 
   // Live polling while run is queued or running
   useEffect(() => {
     if (!activeRun || (activeRun.status !== "queued" && activeRun.status !== "running")) {
       return;
     }
+    const pollingRunId = activeRun.id;
     const timer = setInterval(() => {
-      void loadRunDetail();
+      void loadRunDetail(pollingRunId);
       void loadBase();
     }, 1500);
     return () => clearInterval(timer);
@@ -131,7 +148,8 @@ export default function RunsPage() {
     if (!activeOrg || !selectedVersionId || !selectedSuiteId) return;
     setStarting(true);
     try {
-      const res = await apiFetch<{ run_id: string }>("/runs", {
+      const selectedSuite = suites.find((s) => s.id === selectedSuiteId);
+      const res = await apiFetch<{ run_id: string; status: string; created_at: string }>("/runs", {
         method: "POST",
         orgId: activeOrg.id,
         body: JSON.stringify({
@@ -140,10 +158,28 @@ export default function RunsPage() {
           mode: "test",
         }),
       });
+      // Update ref synchronously before any async fetch so stale responses cannot overwrite the new run.
+      activeRunIdRef.current = res.run_id;
+      detailReqSeqRef.current += 1;
       setSelectedRunId(res.run_id);
       setSelectedExec(null);
-      await loadBase();
-      await loadRunDetail();
+      setScorecard(null);
+      setExecutions([]);
+      setActiveRun({
+        id: res.run_id,
+        organization_id: activeOrg.id,
+        agent_version_id: selectedVersionId,
+        suite_id: selectedSuiteId,
+        mode: "test",
+        status: res.status || "queued",
+        config_snapshot: {},
+        summary_json: {},
+        created_at: res.created_at,
+        started_at: null,
+        completed_at: null,
+      });
+      setProgress({ completed: 0, total: selectedSuite?.item_count ?? 0 });
+      await Promise.all([loadBase(), loadRunDetail(res.run_id)]);
     } finally {
       setStarting(false);
     }
@@ -244,6 +280,8 @@ export default function RunsPage() {
                   key={r.id}
                   type="button"
                   onClick={() => {
+                    activeRunIdRef.current = r.id;
+                    detailReqSeqRef.current += 1;
                     setSelectedRunId(r.id);
                     setSelectedExec(null);
                   }}
@@ -268,20 +306,33 @@ export default function RunsPage() {
         </div>
 
         <div className="space-y-6 lg:col-span-8">
-          {isRunning && progress && (
+          {isRunning && (
             <MagicCard className="p-4" featured>
               <div className="flex items-center justify-between text-xs font-semibold text-ink">
-                <span>Live Evaluation Progress</span>
+                <span>
+                  {activeRun?.status === "queued"
+                    ? "Queued — Preparing Evaluation"
+                    : "Live Evaluation Progress"}
+                </span>
                 <span className="font-mono">
-                  {progress.completed} / {progress.total} scenarios ({pct}%)
+                  {progress && progress.total > 0
+                    ? `${progress.completed} / ${progress.total} scenarios (${pct}%)`
+                    : "Starting..."}
                 </span>
               </div>
               <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-stone/60">
-                <div
-                  className="h-full rounded-full bg-terracotta transition-all duration-300"
-                  style={{ width: `${pct}%` }}
-                />
+                {progress && progress.total > 0 ? (
+                  <div
+                    className="h-full rounded-full bg-terracotta transition-all duration-300"
+                    style={{ width: `${Math.max(pct, progress.completed === 0 ? 4 : pct)}%` }}
+                  />
+                ) : (
+                  <div className="h-full w-1/3 animate-pulse rounded-full bg-terracotta/80" />
+                )}
               </div>
+              <p className="mt-2 font-body text-[11px] text-graphite">
+                LLM rubric evaluations execute sequentially to stay within provider rate limits.
+              </p>
             </MagicCard>
           )}
 
