@@ -358,6 +358,8 @@ async def _execute_single_scenario(
         )
 
     usage: dict[str, Any] = dict(agent_response.token_usage or {})
+    if semantic_result is not None and semantic_result.token_usage:
+        usage["judge_tokens"] = semantic_result.token_usage
     usage["timing_breakdown_ms"] = {
         "agent_ms": agent_response.latency_ms,
         "judge_ms": judge_latency_ms,

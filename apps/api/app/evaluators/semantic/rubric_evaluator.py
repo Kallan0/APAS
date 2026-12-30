@@ -28,6 +28,7 @@ class SemanticEvaluatorResult(BaseModel):
     criteria_missed: list[str] = Field(default_factory=list)
     error_code: str | None = None
     cache_hit: bool = False
+    token_usage: dict[str, int] | None = None
 
 
 def clear_semantic_cache() -> None:
@@ -131,6 +132,7 @@ async def evaluate_semantic_rubric(
         criteria_met=judgment.criteria_met,
         criteria_missed=judgment.criteria_missed,
         cache_hit=False,
+        token_usage=judgment.token_usage,
     )
     if key:
         _semantic_cache[key] = result
