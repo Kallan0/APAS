@@ -167,9 +167,35 @@ export function ConnectAgentWizard({
     );
   }
 
+  function invalidateProbe() {
+    if (probeResult !== null) {
+      setProbeResult(null);
+    }
+  }
+
+  function validateEndpointUrl(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return "Enter an endpoint URL.";
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return "Endpoint URL must start with http:// or https://.";
+      }
+      if (!parsed.hostname) return "Endpoint URL must include a hostname.";
+    } catch {
+      return "Enter a valid endpoint URL (e.g. https://agent.company.com/v1).";
+    }
+    return null;
+  }
+
   async function handleProbe() {
-    if (!endpointUrl.trim()) {
-      setError("Enter an endpoint URL before sending a test message.");
+    const urlError = validateEndpointUrl(endpointUrl);
+    if (urlError) {
+      setError(urlError);
+      return;
+    }
+    if (authType !== "none" && !authSecret.trim()) {
+      setError("Enter an API key / token, or switch Authentication to No Auth.");
       return;
     }
     setError(null);
@@ -224,9 +250,41 @@ export function ConnectAgentWizard({
     return vTag.trim().length > 0 && vModel.trim().length > 0;
   }
 
+  function getStep2ValidationError(): string | null {
+    if (preset === "mock") return null;
+    const urlError = validateEndpointUrl(endpointUrl);
+    if (urlError) return urlError;
+    if (authType !== "none" && !authSecret.trim()) {
+      return "Enter an API key / token, or switch Authentication to No Auth.";
+    }
+    if (!probeResult || !probeResult.reachable) {
+      return "Click 'Send Test Message' and verify the connection succeeds before continuing.";
+    }
+    if (preset !== "openai_compatible" && showRawJson && rawMappingJson.trim()) {
+      try {
+        const parsed = JSON.parse(rawMappingJson) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return 'Output mapping JSON must be an object (e.g. {"reply": "answer.text"}).';
+        }
+      } catch {
+        return 'Output mapping must be valid JSON (e.g. {"reply": "answer.text"}).';
+      }
+    }
+    if (preset === "custom_rest") {
+      try {
+        const mapping = buildOutputMapping();
+        if (!mapping || !mapping.reply) {
+          return "Select which response field contains the agent reply before continuing.";
+        }
+      } catch {
+        return 'Output mapping must be valid JSON (e.g. {"reply": "answer.text"}).';
+      }
+    }
+    return null;
+  }
+
   function canAdvanceFromStep2(): boolean {
-    if (preset === "mock") return true;
-    return endpointUrl.trim().length > 0;
+    return getStep2ValidationError() === null;
   }
 
   async function handleSave() {
@@ -469,7 +527,10 @@ export function ConnectAgentWizard({
                     type="url"
                     placeholder={activePresetMeta.placeholderUrl}
                     value={endpointUrl}
-                    onChange={(e) => setEndpointUrl(e.target.value)}
+                    onChange={(e) => {
+                      setEndpointUrl(e.target.value);
+                      invalidateProbe();
+                    }}
                     className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3 py-2 font-mono text-xs"
                   />
                   {preset === "openai_compatible" && (
@@ -487,7 +548,10 @@ export function ConnectAgentWizard({
                     </label>
                     <select
                       value={authType}
-                      onChange={(e) => setAuthType(e.target.value as AuthType)}
+                      onChange={(e) => {
+                        setAuthType(e.target.value as AuthType);
+                        invalidateProbe();
+                      }}
                       className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3 py-2 text-xs"
                     >
                       <option value="bearer">Bearer API Key</option>
@@ -502,7 +566,10 @@ export function ConnectAgentWizard({
                       </label>
                       <input
                         value={authHeaderName}
-                        onChange={(e) => setAuthHeaderName(e.target.value)}
+                        onChange={(e) => {
+                          setAuthHeaderName(e.target.value);
+                          invalidateProbe();
+                        }}
                         className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3 py-2 font-mono text-xs"
                       />
                     </div>
@@ -517,7 +584,10 @@ export function ConnectAgentWizard({
                           type={showSecret ? "text" : "password"}
                           placeholder="Paste token (no 'Bearer ' needed)"
                           value={authSecret}
-                          onChange={(e) => setAuthSecret(e.target.value)}
+                          onChange={(e) => {
+                            setAuthSecret(e.target.value);
+                            invalidateProbe();
+                          }}
                           className="w-full rounded-xl border border-stone bg-ivory-soft/50 py-2 pl-3 pr-9 font-mono text-xs"
                         />
                         <button
@@ -541,7 +611,10 @@ export function ConnectAgentWizard({
                     <textarea
                       rows={2}
                       value={systemPrompt}
-                      onChange={(e) => setSystemPrompt(e.target.value)}
+                      onChange={(e) => {
+                        setSystemPrompt(e.target.value);
+                        invalidateProbe();
+                      }}
                       className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3 py-2 text-xs"
                     />
                   </div>
@@ -661,6 +734,12 @@ export function ConnectAgentWizard({
               </>
             )}
 
+            {preset !== "mock" && getStep2ValidationError() && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-[11px] text-amber-900">
+                {getStep2ValidationError()}
+              </div>
+            )}
+
             <div className="flex justify-between gap-2 pt-2">
               <ShimmerButton type="button" variant="outline" onClick={() => setStep(1)}>
                 <ArrowLeft className="h-3.5 w-3.5" />
@@ -671,6 +750,11 @@ export function ConnectAgentWizard({
                 variant="terracotta"
                 disabled={!canAdvanceFromStep2()}
                 onClick={() => {
+                  const validationErr = getStep2ValidationError();
+                  if (validationErr) {
+                    setError(validationErr);
+                    return;
+                  }
                   setError(null);
                   setStep(3);
                 }}
