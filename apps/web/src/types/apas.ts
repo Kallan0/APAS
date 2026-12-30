@@ -137,7 +137,9 @@ export interface ReviewQueueItem {
 
 export interface AuditEventItem {
   id: string;
-  actor_id: string | null;
+  actor_id?: string | null;
+  actor_name?: string | null;
+  actor_email?: string | null;
   action: string;
   target_type: string;
   target_id: string;

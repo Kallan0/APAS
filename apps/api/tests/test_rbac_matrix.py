@@ -250,11 +250,21 @@ async def test_rbac_matrix_enforced_for_all_five_personas(tmp_path: Path) -> Non
                 )
             ).status_code == 201
 
-            # 6. Audit logs: readable by all 5 roles
+            # 6. Audit logs: readable by all 5 roles, but actor identity only visible to org_admin
             for role in Role:
-                assert (
-                    await ac.get("/api/v1/audit-events", headers=headers(role))
-                ).status_code == 200
+                resp = await ac.get("/api/v1/audit-events", headers=headers(role))
+                assert resp.status_code == 200
+                items = resp.json()
+                assert len(items) >= 1
+                if role == Role.ORG_ADMIN:
+                    assert "actor_id" in items[0]
+                    assert "actor_name" in items[0]
+                    assert "actor_email" in items[0]
+                    assert items[0]["actor_email"].endswith("@rbac.example")
+                else:
+                    assert "actor_id" not in items[0]
+                    assert "actor_name" not in items[0]
+                    assert "actor_email" not in items[0]
     finally:
         reset_auth_rate_limiter()
         app.dependency_overrides.clear()

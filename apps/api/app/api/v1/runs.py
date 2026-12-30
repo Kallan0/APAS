@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.llm.base import EVALUATOR_PROMPT_VERSION
 from app.core.config import get_settings
 from app.core.errors import ApasError
-from app.core.permissions import ActorContext, Capability, get_actor_context, require_capability
+from app.core.permissions import ActorContext, Capability, Role, get_actor_context, require_capability
 from app.db.models import (
     AgentVersion,
     AssertionResult,
@@ -20,6 +20,7 @@ from app.db.models import (
     Suite,
     SuiteItem,
     ToolEventRecord,
+    User,
 )
 from app.db.session import get_db
 from app.schemas.api import RunOut, StartRunRequest, StartRunResponse, SubmitReviewRequest
@@ -624,10 +625,23 @@ async def list_audit_events(
             .limit(limit)
         )
     ).all()
-    return [
-        {
+
+    is_admin = actor.role == Role.ORG_ADMIN
+    users_by_id: dict[str, tuple[str, str]] = {}
+    if is_admin:
+        actor_ids = list({ev.actor_id for ev in rows if ev.actor_id})
+        if actor_ids:
+            user_rows = (
+                await db.execute(
+                    select(User.id, User.display_name, User.email).where(User.id.in_(actor_ids))
+                )
+            ).all()
+            users_by_id = {uid: (name, email) for uid, name, email in user_rows}
+
+    result: list[dict[str, Any]] = []
+    for ev in rows:
+        item: dict[str, Any] = {
             "id": ev.id,
-            "actor_id": ev.actor_id,
             "action": ev.action,
             "target_type": ev.target_type,
             "target_id": ev.target_id,
@@ -635,5 +649,10 @@ async def list_audit_events(
             "correlation_id": ev.correlation_id,
             "created_at": ev.created_at,
         }
-        for ev in rows
-    ]
+        if is_admin:
+            user_info = users_by_id.get(ev.actor_id) if ev.actor_id else None
+            item["actor_id"] = ev.actor_id
+            item["actor_name"] = user_info[0] if user_info else ("System" if not ev.actor_id else None)
+            item["actor_email"] = user_info[1] if user_info else None
+        result.append(item)
+    return result

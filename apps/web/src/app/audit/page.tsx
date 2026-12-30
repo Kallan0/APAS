@@ -8,7 +8,8 @@ import { apiFetch } from "@/lib/api";
 import type { AuditEventItem } from "@/types/apas";
 
 export default function AuditPage() {
-  const { activeOrg } = useApas();
+  const { activeOrg, activeRole } = useApas();
+  const isAdmin = activeRole === "org_admin";
   const [events, setEvents] = useState<AuditEventItem[]>([]);
 
   useEffect(() => {
@@ -40,6 +41,7 @@ export default function AuditPage() {
                 <tr>
                   <th className="py-3 pr-4 font-semibold">Timestamp (UTC)</th>
                   <th className="py-3 pr-4 font-semibold">Action</th>
+                  {isAdmin && <th className="py-3 pr-4 font-semibold">Performed By</th>}
                   <th className="py-3 pr-4 font-semibold">Target</th>
                   <th className="py-3 pr-4 font-semibold">Correlation</th>
                   <th className="py-3 font-semibold">Redacted Metadata</th>
@@ -52,6 +54,18 @@ export default function AuditPage() {
                       {new Date(ev.created_at).toISOString()}
                     </td>
                     <td className="py-3 pr-4 font-display font-semibold text-ink">{ev.action}</td>
+                    {isAdmin && (
+                      <td className="py-3 pr-4 text-[11px]">
+                        <div className="font-medium text-ink">
+                          {ev.actor_name ?? (ev.actor_id ? ev.actor_id.slice(0, 8) : "System")}
+                        </div>
+                        {ev.actor_email && (
+                          <div className="font-mono text-[10px] text-graphite">
+                            {ev.actor_email}
+                          </div>
+                        )}
+                      </td>
+                    )}
                     <td className="py-3 pr-4 font-mono text-[11px] text-graphite">
                       {ev.target_type}:{ev.target_id.slice(0, 8)}
                     </td>
@@ -66,7 +80,7 @@ export default function AuditPage() {
                 {events.length === 0 && (
                   <tr>
                     <td
-                      colSpan={5}
+                      colSpan={isAdmin ? 6 : 5}
                       className="py-8 text-center font-body text-sm italic text-graphite"
                     >
                       No audit events found.
