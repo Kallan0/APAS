@@ -231,6 +231,24 @@ async def test_calibration_and_scenario_import_export_endpoints(tmp_path: Path) 
             cal = await ac.get("/api/v1/evaluations/calibration")
             assert cal.status_code == 200
             assert cal.json()["total_reviewed"] == 0
+
+            missing_prog = await ac.get("/api/v1/runs/does-not-exist/progress")
+            assert missing_prog.status_code == 404
+
+            # Start a run via seeded version/suite and check lightweight progress endpoint
+            suites_resp = await ac.get("/api/v1/suites")
+            assert suites_resp.status_code == 200
+            suite_id = suites_resp.json()[0]["id"]
+            start_resp = await ac.post(
+                "/api/v1/runs",
+                json={"agent_version_id": v0["id"], "suite_id": suite_id, "mode": "test"},
+            )
+            assert start_resp.status_code == 202
+            run_id = start_resp.json()["run_id"]
+            prog = await ac.get(f"/api/v1/runs/{run_id}/progress")
+            assert prog.status_code == 200
+            assert set(prog.json().keys()) == {"run_id", "status", "completed", "total"}
+            assert prog.json()["total"] >= 24
     finally:
         app.dependency_overrides.clear()
         orchestrator.AsyncSessionLocal = orig

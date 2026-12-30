@@ -70,10 +70,21 @@ export default function RunsPage() {
   const [starting, setStarting] = useState(false);
   const activeRunIdRef = useRef("");
   const detailReqSeqRef = useRef(0);
+  const lastProgressRef = useRef<{ runId: string; status: string; completed: number }>({
+    runId: "",
+    status: "",
+    completed: -1,
+  });
 
   useEffect(() => {
     activeRunIdRef.current = selectedRunId;
   }, [selectedRunId]);
+
+  const loadRunsHistory = useCallback(async () => {
+    if (!activeOrg) return;
+    const runList = await apiFetch<EvaluationRun[]>("/runs", { orgId: activeOrg.id });
+    setRuns(runList);
+  }, [activeOrg]);
 
   const loadBase = useCallback(async () => {
     if (!activeOrg) return;
@@ -118,6 +129,11 @@ export default function RunsPage() {
       setScorecard(runRes.scorecard);
       setProgress(runRes.progress ?? null);
       setExecutions(execRes.items);
+      lastProgressRef.current = {
+        runId: targetRunId,
+        status: runRes.run.status,
+        completed: runRes.progress?.completed ?? execRes.items.length,
+      };
     },
     [activeOrg]
   );
@@ -131,18 +147,77 @@ export default function RunsPage() {
     void loadRunDetail(selectedRunId);
   }, [loadRunDetail, selectedRunId]);
 
-  // Live polling while run is queued or running
+  // Smart polling: hit only lightweight /progress every 3s, pause when tab is hidden,
+  // and refresh full detail/history only when progress advances or the run finishes.
   useEffect(() => {
-    if (!activeRun || (activeRun.status !== "queued" && activeRun.status !== "running")) {
+    if (
+      !activeOrg ||
+      !activeRun ||
+      (activeRun.status !== "queued" && activeRun.status !== "running")
+    ) {
       return;
     }
     const pollingRunId = activeRun.id;
+    const orgId = activeOrg.id;
+    let cancelled = false;
+    let inFlight = false;
+
+    async function tick() {
+      if (cancelled || inFlight || document.visibilityState === "hidden") return;
+      if (activeRunIdRef.current !== pollingRunId) return;
+      inFlight = true;
+      try {
+        const snap = await apiFetch<{
+          run_id: string;
+          status: string;
+          completed: number;
+          total: number;
+        }>(`/runs/${pollingRunId}/progress`, { orgId });
+
+        if (cancelled || activeRunIdRef.current !== pollingRunId) return;
+
+        setProgress({ completed: snap.completed, total: snap.total });
+        const prev = lastProgressRef.current;
+        const isTerminal = snap.status !== "queued" && snap.status !== "running";
+        const changed =
+          prev.runId !== pollingRunId ||
+          prev.status !== snap.status ||
+          prev.completed !== snap.completed;
+
+        if (changed || isTerminal) {
+          lastProgressRef.current = {
+            runId: pollingRunId,
+            status: snap.status,
+            completed: snap.completed,
+          };
+          await loadRunDetail(pollingRunId);
+          if (isTerminal) {
+            await loadRunsHistory();
+          }
+        }
+      } catch {
+        // Transient network hiccup; retry cleanly on the next interval.
+      } finally {
+        inFlight = false;
+      }
+    }
+
     const timer = setInterval(() => {
-      void loadRunDetail(pollingRunId);
-      void loadBase();
-    }, 1500);
-    return () => clearInterval(timer);
-  }, [activeRun, loadBase, loadRunDetail]);
+      void tick();
+    }, 3000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void tick();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [activeOrg, activeRun, loadRunDetail, loadRunsHistory]);
 
   async function handleStartRun() {
     if (!activeOrg || !selectedVersionId || !selectedSuiteId) return;
@@ -179,7 +254,12 @@ export default function RunsPage() {
         completed_at: null,
       });
       setProgress({ completed: 0, total: selectedSuite?.item_count ?? 0 });
-      await Promise.all([loadBase(), loadRunDetail(res.run_id)]);
+      lastProgressRef.current = {
+        runId: res.run_id,
+        status: res.status || "queued",
+        completed: 0,
+      };
+      await Promise.all([loadRunsHistory(), loadRunDetail(res.run_id)]);
     } finally {
       setStarting(false);
     }

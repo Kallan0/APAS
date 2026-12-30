@@ -135,6 +135,57 @@ async def start_run(
     return StartRunResponse(run_id=run.id, status=run.status, created_at=run.created_at)
 
 
+@router.get("/runs/{run_id}/progress")
+async def get_run_progress(
+    run_id: str,
+    actor: ActorContext = Depends(get_actor_context),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Lightweight polling endpoint returning only run status and scenario completion counts."""
+    run = await db.scalar(
+        select(EvaluationRun).where(
+            EvaluationRun.id == run_id,
+            EvaluationRun.organization_id == actor.organization_id,
+        )
+    )
+    if run is None:
+        raise ApasError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Evaluation run not found.")
+
+    total = int(
+        await db.scalar(
+            select(func.count(ScenarioExecution.id)).where(
+                ScenarioExecution.run_id == run.id,
+                ScenarioExecution.organization_id == actor.organization_id,
+            )
+        )
+        or 0
+    )
+    completed_count = int(
+        await db.scalar(
+            select(func.count(ScenarioExecution.id)).where(
+                ScenarioExecution.run_id == run.id,
+                ScenarioExecution.organization_id == actor.organization_id,
+                ScenarioExecution.status.notin_(["queued", "running"]),
+            )
+        )
+        or 0
+    )
+    if total == 0 and run.status in {"queued", "running"}:
+        total = int(
+            await db.scalar(
+                select(func.count(SuiteItem.id)).where(SuiteItem.suite_id == run.suite_id)
+            )
+            or 0
+        )
+
+    return {
+        "run_id": run.id,
+        "status": run.status,
+        "completed": completed_count,
+        "total": total,
+    }
+
+
 @router.get("/runs/{run_id}")
 async def get_run(
     run_id: str,
