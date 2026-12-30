@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Activity, GitCompare, Plus } from "lucide-react";
+import { Activity, GitCompare, Plus, Trash2 } from "lucide-react";
 import { useApas } from "@/components/ApasContext";
 import { AppShell, StatusBadge } from "@/components/AppShell";
 import { ConnectAgentWizard } from "@/components/ConnectAgentWizard";
@@ -12,6 +12,7 @@ import {
   ShimmerButton,
 } from "@/components/magicui/Primitives";
 import { apiFetch, ApiClientError } from "@/lib/api";
+import { getRoleLabel } from "@/lib/rbac";
 import type { Agent, AgentVersion, EvaluationRun } from "@/types/apas";
 
 interface ComparisonResult {
@@ -30,7 +31,8 @@ interface HealthResult {
 }
 
 export default function AgentsPage() {
-  const { activeOrg } = useApas();
+  const { activeOrg, activeRole, can } = useApas();
+  const canManageAgents = can("manage_agents");
   const [agents, setAgents] = useState<Agent[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [versions, setVersions] = useState<AgentVersion[]>([]);
@@ -45,12 +47,20 @@ export default function AgentsPage() {
 
   // Version creation wizard state
   const [modalOpen, setModalOpen] = useState(false);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
 
   const loadAgents = useCallback(async () => {
     if (!activeOrg) return;
     const list = await apiFetch<Agent[]>("/agents", { orgId: activeOrg.id });
     setAgents(list);
-    if (list.length > 0 && !selectedAgentId) {
+    if (list.length === 0) {
+      setSelectedAgentId("");
+      setVersions([]);
+      setRuns([]);
+      return;
+    }
+    if (!selectedAgentId || !list.some((a) => a.id === selectedAgentId)) {
       setSelectedAgentId(list[0].id);
     }
   }, [activeOrg, selectedAgentId]);
@@ -99,6 +109,34 @@ export default function AgentsPage() {
     }
   }
 
+  async function handleRemoveAgent(agentId: string) {
+    if (!activeOrg) return;
+    setError(null);
+    setRemovingId(agentId);
+    try {
+      await apiFetch(`/agents/${agentId}`, {
+        method: "DELETE",
+        orgId: activeOrg.id,
+      });
+      setConfirmRemoveId(null);
+      setComparison(null);
+      const updated = agents.filter((a) => a.id !== agentId);
+      setAgents(updated);
+      if (selectedAgentId === agentId) {
+        const nextId = updated[0]?.id ?? "";
+        setSelectedAgentId(nextId);
+        if (!nextId) {
+          setVersions([]);
+          setRuns([]);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to remove agent.");
+    } finally {
+      setRemovingId(null);
+    }
+  }
+
   async function handleCheckHealth(versionId: string) {
     if (!activeOrg || !selectedAgentId) return;
     const res = await apiFetch<HealthResult>(
@@ -139,21 +177,71 @@ export default function AgentsPage() {
                 Registered Agents
               </h2>
               <div className="space-y-2">
-                {agents.map((a) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    onClick={() => setSelectedAgentId(a.id)}
-                    className={`w-full rounded-xl border px-4 py-3 text-left transition ${
-                      selectedAgentId === a.id
-                        ? "border-terracotta bg-terracotta-soft/60"
-                        : "border-stone bg-ivory-soft/40 hover:border-ink/30"
-                    }`}
-                  >
-                    <div className="font-display text-sm font-bold text-ink">{a.name}</div>
-                    <div className="mt-0.5 font-body text-xs italic text-graphite">{a.role}</div>
-                  </button>
-                ))}
+                {agents.map((a) => {
+                  const isSelected = selectedAgentId === a.id;
+                  const isConfirming = confirmRemoveId === a.id;
+                  return (
+                    <div
+                      key={a.id}
+                      className={`rounded-xl border px-4 py-3 transition ${
+                        isSelected
+                          ? "border-terracotta bg-terracotta-soft/60"
+                          : "border-stone bg-ivory-soft/40 hover:border-ink/30"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAgentId(a.id)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="truncate font-display text-sm font-bold text-ink">
+                            {a.name}
+                          </div>
+                          <div className="mt-0.5 truncate font-body text-xs italic text-graphite">
+                            {a.role}
+                          </div>
+                        </button>
+                        {canManageAgents && !isConfirming && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveId(a.id)}
+                            aria-label={`Remove ${a.name}`}
+                            title={`Remove ${a.name}`}
+                            className="shrink-0 rounded-lg border border-transparent p-1.5 text-graphite transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      {canManageAgents && isConfirming && (
+                        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-stone/70 pt-2.5 text-[11px]">
+                          <span className="font-body text-rose-800">
+                            Remove &amp; purge keys?
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveId(null)}
+                              disabled={removingId === a.id}
+                              className="rounded-md border border-stone bg-white px-2 py-0.5 font-medium text-graphite hover:text-ink"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveAgent(a.id)}
+                              disabled={removingId === a.id}
+                              className="rounded-md bg-rose-600 px-2 py-0.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+                            >
+                              {removingId === a.id ? "Removing..." : "Remove"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
                 {agents.length === 0 && (
                   <p className="font-body text-xs italic text-graphite">No agents registered yet.</p>
                 )}
@@ -162,30 +250,44 @@ export default function AgentsPage() {
           </BlurFade>
 
           <BlurFade delay={80}>
-            <MagicCard className="p-5">
-              <Eyebrow>New Hire</Eyebrow>
-              <h3 className="mt-1.5 mb-4 font-display text-sm font-bold text-ink">
-                Register Agent Profile
-              </h3>
-              <form onSubmit={handleCreateAgent} className="space-y-3">
-                <input
-                  placeholder="Agent name (e.g. Tara)"
-                  value={newAgentName}
-                  onChange={(e) => setNewAgentName(e.target.value)}
-                  className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2 text-sm text-ink focus:border-terracotta focus:bg-white focus:outline-none"
-                />
-                <input
-                  placeholder="Role (e.g. HR Case Manager)"
-                  value={newAgentRole}
-                  onChange={(e) => setNewAgentRole(e.target.value)}
-                  className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2 text-sm text-ink focus:border-terracotta focus:bg-white focus:outline-none"
-                />
-                <ShimmerButton type="submit" variant="ink" className="w-full">
-                  <Plus className="h-3.5 w-3.5" />
-                  Register Agent
-                </ShimmerButton>
-              </form>
-            </MagicCard>
+            {canManageAgents ? (
+              <MagicCard className="p-5">
+                <Eyebrow>New Hire</Eyebrow>
+                <h3 className="mt-1.5 mb-4 font-display text-sm font-bold text-ink">
+                  Register Agent Profile
+                </h3>
+                <form onSubmit={handleCreateAgent} className="space-y-3">
+                  <input
+                    placeholder="Agent name (e.g. Tara)"
+                    value={newAgentName}
+                    onChange={(e) => setNewAgentName(e.target.value)}
+                    className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2 text-sm text-ink focus:border-terracotta focus:bg-white focus:outline-none"
+                  />
+                  <input
+                    placeholder="Role (e.g. HR Case Manager)"
+                    value={newAgentRole}
+                    onChange={(e) => setNewAgentRole(e.target.value)}
+                    className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2 text-sm text-ink focus:border-terracotta focus:bg-white focus:outline-none"
+                  />
+                  <ShimmerButton type="submit" variant="ink" className="w-full">
+                    <Plus className="h-3.5 w-3.5" />
+                    Register Agent
+                  </ShimmerButton>
+                </form>
+              </MagicCard>
+            ) : (
+              <MagicCard className="p-5">
+                <Eyebrow>Access Level</Eyebrow>
+                <h3 className="mt-1.5 font-display text-sm font-bold text-ink">
+                  Read-Only Roster View
+                </h3>
+                <p className="mt-1.5 font-body text-xs leading-relaxed text-graphite">
+                  Signed in as <strong>{getRoleLabel(activeRole)}</strong>. Only an{" "}
+                  <strong>Org Admin</strong> or <strong>Agent Owner</strong> can register,
+                  connect, update, or remove agents.
+                </p>
+              </MagicCard>
+            )}
           </BlurFade>
         </div>
 
@@ -199,7 +301,7 @@ export default function AgentsPage() {
                     Version Manifests
                   </h2>
                 </div>
-                {selectedAgentId && (
+                {canManageAgents && selectedAgentId && (
                   <ShimmerButton
                     type="button"
                     variant="terracotta"
@@ -231,14 +333,16 @@ export default function AgentsPage() {
                           )}
                         </div>
                         <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void handleCheckHealth(v.id)}
-                            className="inline-flex items-center gap-1 rounded-full border border-stone bg-white px-2.5 py-1 font-display text-[10px] font-semibold uppercase tracking-[0.12em] text-ink hover:border-terracotta"
-                          >
-                            <Activity className="h-3 w-3 text-terracotta" />
-                            Test Health
-                          </button>
+                          {canManageAgents && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCheckHealth(v.id)}
+                              className="inline-flex items-center gap-1 rounded-full border border-stone bg-white px-2.5 py-1 font-display text-[10px] font-semibold uppercase tracking-[0.12em] text-ink hover:border-terracotta"
+                            >
+                              <Activity className="h-3 w-3 text-terracotta" />
+                              Test Health
+                            </button>
+                          )}
                           <span className="font-mono text-[11px] text-graphite">
                             sha:{v.config_hash}
                           </span>
@@ -355,7 +459,7 @@ export default function AgentsPage() {
         </div>
       </div>
 
-      {modalOpen && activeOrg && selectedAgentId && (
+      {canManageAgents && modalOpen && activeOrg && selectedAgentId && (
         <ConnectAgentWizard
           orgId={activeOrg.id}
           agentId={selectedAgentId}

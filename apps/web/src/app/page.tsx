@@ -16,7 +16,8 @@ import { apiFetch } from "@/lib/api";
 import type { Agent, AuditEventItem, EvaluationRun, ReviewQueueItem, ScenarioOut } from "@/types/apas";
 
 export default function OverviewPage() {
-  const { activeOrg } = useApas();
+  const { activeOrg, can } = useApas();
+  const canManageAgents = can("manage_agents");
   const [agents, setAgents] = useState<Agent[]>([]);
   const [runs, setRuns] = useState<EvaluationRun[]>([]);
   const [scenarios, setScenarios] = useState<ScenarioOut[]>([]);
@@ -77,15 +78,17 @@ export default function OverviewPage() {
       accentWord="dossier."
       subtitle="Track candidate agent versions, safety gate coverage, human review queues, and evidence-backed readiness across your organization."
       actions={
-        <ShimmerButton
-          type="button"
-          onClick={() => void handleSeedDemo()}
-          disabled={seeding}
-          variant="terracotta"
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          {seeding ? "Seeding Demo Pack..." : "Seed Tara HR Demo"}
-        </ShimmerButton>
+        canManageAgents ? (
+          <ShimmerButton
+            type="button"
+            onClick={() => void handleSeedDemo()}
+            disabled={seeding}
+            variant="terracotta"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {seeding ? "Seeding Demo Pack..." : "Seed Tara HR Demo"}
+          </ShimmerButton>
+        ) : undefined
       }
     >
       {notice && (

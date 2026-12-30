@@ -212,3 +212,102 @@ async def test_probe_connection_endpoint_detects_custom_rest_fields(
         reset_auth_rate_limiter()
         app.dependency_overrides.clear()
         await test_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_remove_agent_archives_purges_secrets_and_audits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from sqlalchemy import select
+
+    from app.db.models import AuditEvent, IntegrationSecret
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
+
+    db_file = tmp_path / "test_remove_agent.db"
+    test_engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_file}",
+        connect_args={"check_same_thread": False},
+    )
+    TestSessionLocal = async_sessionmaker(test_engine, expire_on_commit=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async def override_get_db():
+        async with TestSessionLocal() as session:
+            yield session
+
+    reset_auth_rate_limiter()
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
+            reg = await ac.post(
+                "/api/v1/auth/register",
+                json={
+                    "email": "remove-admin@example.com",
+                    "display_name": "Remove Admin",
+                    "password": "StrongPassword123!",
+                    "organization_name": "Remove Org",
+                },
+            )
+            assert reg.status_code == 201
+
+            ag = await ac.post(
+                "/api/v1/agents",
+                json={"name": "Disposable Bot", "role": "HR Helper"},
+            )
+            assert ag.status_code == 201
+            agent_id = ag.json()["id"]
+
+            ver = await ac.post(
+                f"/api/v1/agents/{agent_id}/versions",
+                json={
+                    "version": "1.0.0",
+                    "adapter_type": "http",
+                    "model": "ext-model",
+                    "endpoint_url": "https://bot.example.com/eval",
+                    "auth_secret": "super-secret-token-to-purge",
+                },
+            )
+            assert ver.status_code == 201
+
+            rm = await ac.delete(f"/api/v1/agents/{agent_id}")
+            assert rm.status_code == 200
+            assert rm.json()["status"] == "archived"
+            assert rm.json()["secrets_purged"] == 1
+
+            # Hidden from default listings
+            agents_list = await ac.get("/api/v1/agents")
+            assert agents_list.status_code == 200
+            assert agents_list.json() == []
+
+            vers_list = await ac.get("/api/v1/agent-versions")
+            assert vers_list.status_code == 200
+            assert vers_list.json() == []
+
+            # Cannot add new versions to removed agent
+            blocked = await ac.post(
+                f"/api/v1/agents/{agent_id}/versions",
+                json={"version": "2.0.0", "adapter_type": "mock", "model": "mock-v2"},
+            )
+            assert blocked.status_code == 409
+            assert blocked.json()["error"]["code"] == "AGENT_ARCHIVED"
+
+        async with TestSessionLocal() as db:
+            secrets_left = (await db.scalars(select(IntegrationSecret))).all()
+            assert secrets_left == []
+            audits = (
+                await db.scalars(select(AuditEvent).where(AuditEvent.action == "agent.removed"))
+            ).all()
+            assert len(audits) == 1
+    finally:
+        reset_auth_rate_limiter()
+        app.dependency_overrides.clear()
+        await test_engine.dispose()

@@ -2,12 +2,15 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { apiFetch, ApiClientError } from "@/lib/api";
+import { hasCapability, type ApasCapability } from "@/lib/rbac";
 import type { Organization, User } from "@/types/apas";
 
 interface ApasContextValue {
   user: User | null;
   organizations: Organization[];
   activeOrg: Organization | null;
+  activeRole: string | null;
+  can: (capability: ApasCapability) => boolean;
   loading: boolean;
   setActiveOrgId: (id: string) => void;
   refreshSession: () => Promise<void>;
@@ -66,6 +69,11 @@ export function ApasProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const activeOrg = organizations.find((o) => o.id === activeOrgId) ?? organizations[0] ?? null;
+  const activeRole = activeOrg?.role ?? null;
+  const can = useCallback(
+    (capability: ApasCapability) => hasCapability(activeRole, capability),
+    [activeRole]
+  );
 
   return (
     <ApasContext.Provider
@@ -73,6 +81,8 @@ export function ApasProvider({ children }: { children: React.ReactNode }) {
         user,
         organizations,
         activeOrg,
+        activeRole,
+        can,
         loading,
         setActiveOrgId,
         refreshSession,

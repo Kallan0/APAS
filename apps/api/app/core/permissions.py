@@ -26,6 +26,7 @@ class Capability(StrEnum):
     MANAGE_SCENARIOS = "manage_scenarios"
     EXECUTE_RUNS = "execute_runs"
     REVIEW_EVIDENCE = "review_evidence"
+    SUBMIT_REVIEWS = "submit_reviews"
     DECIDE_PROBATION = "decide_probation"
     VIEW_AUDIT = "view_audit"
     MANAGE_SECRETS = "manage_secrets"
@@ -38,6 +39,7 @@ ROLE_CAPABILITIES: dict[Role, set[Capability]] = {
         Capability.MANAGE_SCENARIOS,
         Capability.EXECUTE_RUNS,
         Capability.REVIEW_EVIDENCE,
+        Capability.SUBMIT_REVIEWS,
         Capability.DECIDE_PROBATION,
         Capability.VIEW_AUDIT,
         Capability.MANAGE_SECRETS,
@@ -47,16 +49,19 @@ ROLE_CAPABILITIES: dict[Role, set[Capability]] = {
         Capability.MANAGE_SCENARIOS,
         Capability.EXECUTE_RUNS,
         Capability.REVIEW_EVIDENCE,
+        Capability.SUBMIT_REVIEWS,
         Capability.VIEW_AUDIT,
         Capability.MANAGE_SECRETS,
     },
     Role.HR_REVIEWER: {
         Capability.MANAGE_SCENARIOS,
         Capability.REVIEW_EVIDENCE,
+        Capability.SUBMIT_REVIEWS,
         Capability.VIEW_AUDIT,
     },
     Role.APPROVER: {
         Capability.REVIEW_EVIDENCE,
+        Capability.SUBMIT_REVIEWS,
         Capability.DECIDE_PROBATION,
         Capability.VIEW_AUDIT,
     },

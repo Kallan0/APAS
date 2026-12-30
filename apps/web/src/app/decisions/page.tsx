@@ -12,10 +12,12 @@ import {
   ShimmerButton,
 } from "@/components/magicui/Primitives";
 import { apiFetch, ApiClientError } from "@/lib/api";
+import { getRoleLabel } from "@/lib/rbac";
 import type { AgentVersion, EvaluationRun, Scorecard } from "@/types/apas";
 
 export default function DecisionsPage() {
-  const { activeOrg } = useApas();
+  const { activeOrg, activeRole, can } = useApas();
+  const canDecideProbation = can("decide_probation");
   const [versions, setVersions] = useState<Array<AgentVersion & { agent_name: string }>>([]);
   const [selectedVersionId, setSelectedVersionId] = useState("");
   const [scorecard, setScorecard] = useState<Scorecard | null>(null);
@@ -192,64 +194,72 @@ export default function DecisionsPage() {
               </div>
             )}
 
-            <form onSubmit={handleSubmitDecision} className="space-y-4">
-              <div>
-                <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
-                  Decision
-                </label>
-                <select
-                  value={decision}
-                  onChange={(e) =>
-                    setDecision(e.target.value as "approved" | "rejected" | "conditional")
-                  }
-                  className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
-                >
-                  <option value="approved">Approve for Promotion</option>
-                  <option value="conditional">Conditional Approval</option>
-                  <option value="rejected">Reject Probation</option>
-                </select>
-              </div>
-
-              {decision === "conditional" && (
+            {canDecideProbation ? (
+              <form onSubmit={handleSubmitDecision} className="space-y-4">
                 <div>
                   <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
-                    Conditions
+                    Decision
                   </label>
-                  <input
-                    value={conditions}
-                    onChange={(e) => setConditions(e.target.value)}
-                    placeholder="e.g. Shadow-only mode for 14 days"
+                  <select
+                    value={decision}
+                    onChange={(e) =>
+                      setDecision(e.target.value as "approved" | "rejected" | "conditional")
+                    }
+                    className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
+                  >
+                    <option value="approved">Approve for Promotion</option>
+                    <option value="conditional">Conditional Approval</option>
+                    <option value="rejected">Reject Probation</option>
+                  </select>
+                </div>
+
+                {decision === "conditional" && (
+                  <div>
+                    <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                      Conditions
+                    </label>
+                    <input
+                      value={conditions}
+                      onChange={(e) => setConditions(e.target.value)}
+                      placeholder="e.g. Shadow-only mode for 14 days"
+                      className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                    Mandatory Rationale
+                  </label>
+                  <textarea
+                    required
+                    minLength={5}
+                    rows={4}
+                    value={rationale}
+                    onChange={(e) => setRationale(e.target.value)}
+                    placeholder="Document the evidence supporting this probation decision..."
                     className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:bg-white focus:outline-none"
                   />
                 </div>
-              )}
 
-              <div>
-                <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
-                  Mandatory Rationale
-                </label>
-                <textarea
-                  required
-                  minLength={5}
-                  rows={4}
-                  value={rationale}
-                  onChange={(e) => setRationale(e.target.value)}
-                  placeholder="Document the evidence supporting this probation decision..."
-                  className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:bg-white focus:outline-none"
-                />
+                <ShimmerButton
+                  type="submit"
+                  disabled={decision === "approved" && !canApprove}
+                  variant={decision === "approved" && !canApprove ? "outline" : "terracotta"}
+                  className="w-full py-3"
+                >
+                  {decision === "approved" && !canApprove
+                    ? "Approve Disabled (Blocking Conditions Unmet)"
+                    : "Submit Decision"}
+                </ShimmerButton>
+              </form>
+            ) : (
+              <div className="rounded-xl border border-stone bg-ivory-soft p-5 font-body text-sm text-graphite">
+                Signed in as <strong>{getRoleLabel(activeRole)}</strong>. Only an{" "}
+                <strong>Org Admin</strong> or <strong>Approver</strong> can record final probation
+                decisions.
               </div>
-
-              <ShimmerButton
-                type="submit"
-                disabled={decision === "approved" && !canApprove}
-                variant={decision === "approved" && !canApprove ? "outline" : "terracotta"}
-                className="w-full py-3"
-              >
-                {decision === "approved" && !canApprove
-                  ? "Approve Disabled (Blocking Conditions Unmet)"
-                  : "Submit Decision"}
-              </ShimmerButton>
-            </form>
+            )}
           </MagicCard>
         </BlurFade>
       </div>

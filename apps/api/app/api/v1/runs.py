@@ -435,17 +435,9 @@ async def get_execution_detail(
 async def submit_human_review(
     execution_id: str,
     payload: SubmitReviewRequest,
-    actor: ActorContext = Depends(require_capability(Capability.REVIEW_EVIDENCE)),
+    actor: ActorContext = Depends(require_capability(Capability.SUBMIT_REVIEWS)),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    # Only reviewers / admins / approvers (exclude read-only auditor!)
-    if actor.role.value == "auditor":
-        raise ApasError(
-            status.HTTP_403_FORBIDDEN,
-            "FORBIDDEN",
-            "Read-only auditors cannot submit human review verdicts.",
-        )
-
     ex = await db.scalar(
         select(ScenarioExecution).where(
             ScenarioExecution.id == execution_id,

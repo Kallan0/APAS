@@ -2,7 +2,7 @@ import hashlib
 import json
 
 from fastapi import APIRouter, Depends, Query, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.agents.http_agent import HttpAgentAdapter
@@ -53,16 +53,14 @@ def _version_to_out(v: AgentVersion) -> AgentVersionOut:
 
 @router.get("/agents")
 async def list_agents(
+    include_archived: bool = Query(default=False),
     actor: ActorContext = Depends(get_actor_context),
     db: AsyncSession = Depends(get_db),
 ) -> list[AgentOut]:
-    rows = (
-        await db.scalars(
-            select(Agent)
-            .where(Agent.organization_id == actor.organization_id)
-            .order_by(Agent.created_at.desc())
-        )
-    ).all()
+    stmt = select(Agent).where(Agent.organization_id == actor.organization_id)
+    if not include_archived:
+        stmt = stmt.where(Agent.status != "archived")
+    rows = (await db.scalars(stmt.order_by(Agent.created_at.desc()))).all()
     return [
         AgentOut(
             id=a.id,
@@ -178,18 +176,19 @@ async def get_agent(
 
 @router.get("/agent-versions")
 async def list_all_org_versions(
+    include_archived: bool = Query(default=False),
     actor: ActorContext = Depends(get_actor_context),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     """Fetch all agent versions in the active org in one query (avoids frontend N+1)."""
-    rows = (
-        await db.execute(
-            select(AgentVersion, Agent.name)
-            .join(Agent, Agent.id == AgentVersion.agent_id)
-            .where(AgentVersion.organization_id == actor.organization_id)
-            .order_by(AgentVersion.created_at.desc())
-        )
-    ).all()
+    stmt = (
+        select(AgentVersion, Agent.name)
+        .join(Agent, Agent.id == AgentVersion.agent_id)
+        .where(AgentVersion.organization_id == actor.organization_id)
+    )
+    if not include_archived:
+        stmt = stmt.where(Agent.status != "archived")
+    rows = (await db.execute(stmt.order_by(AgentVersion.created_at.desc()))).all()
     return [
         {**_version_to_out(v).model_dump(), "agent_name": agent_name}
         for v, agent_name in rows
@@ -220,6 +219,72 @@ async def list_agent_versions(
     return [_version_to_out(v) for v in rows]
 
 
+@router.delete("/agents/{agent_id}")
+async def remove_agent(
+    agent_id: str,
+    actor: ActorContext = Depends(require_capability(Capability.MANAGE_AGENTS)),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Archive a registered agent and purge its stored credentials while preserving audit history."""
+    agent = await db.scalar(
+        select(Agent).where(Agent.id == agent_id, Agent.organization_id == actor.organization_id)
+    )
+    if agent is None or agent.status == "archived":
+        raise ApasError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Agent not found.")
+
+    agent.status = "archived"
+
+    # Detach secret references from immutable versions before deleting stored secret values
+    versions = (
+        await db.scalars(
+            select(AgentVersion).where(
+                AgentVersion.agent_id == agent.id,
+                AgentVersion.organization_id == actor.organization_id,
+                AgentVersion.secret_id.is_not(None),
+            )
+        )
+    ).all()
+    secret_ids = [v.secret_id for v in versions if v.secret_id is not None]
+    for v in versions:
+        v.secret_id = None
+    await db.flush()
+
+    secrets_purged = 0
+    if secret_ids:
+        await db.execute(
+            delete(IntegrationSecret).where(
+                IntegrationSecret.organization_id == actor.organization_id,
+                IntegrationSecret.id.in_(secret_ids),
+            )
+        )
+        secrets_purged = len(set(secret_ids))
+
+    # Also clean up any orphan secrets tagged directly to this agent
+    orphan_result = await db.execute(
+        delete(IntegrationSecret).where(
+            IntegrationSecret.organization_id == actor.organization_id,
+            IntegrationSecret.agent_id == agent.id,
+        )
+    )
+    secrets_purged += int(getattr(orphan_result, "rowcount", 0) or 0)
+
+    await record_audit_event(
+        db,
+        organization_id=actor.organization_id,
+        actor_id=actor.user.id,
+        action="agent.removed",
+        target_type="agent",
+        target_id=agent.id,
+        metadata={
+            "name": agent.name,
+            "role": agent.role,
+            "secrets_purged": secrets_purged,
+        },
+    )
+    await db.commit()
+    return {"ok": True, "id": agent.id, "status": agent.status, "secrets_purged": secrets_purged}
+
+
 @router.post("/agents/{agent_id}/versions", status_code=status.HTTP_201_CREATED)
 async def create_agent_version(
     agent_id: str,
@@ -232,6 +297,12 @@ async def create_agent_version(
     )
     if agent is None:
         raise ApasError(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "Resource not found.")
+    if agent.status == "archived":
+        raise ApasError(
+            status.HTTP_409_CONFLICT,
+            "AGENT_ARCHIVED",
+            "Cannot add versions to a removed/archived agent.",
+        )
 
     dup = await db.scalar(
         select(AgentVersion).where(
@@ -379,7 +450,7 @@ async def probe_agent_connection(
 async def check_agent_version_health(
     agent_id: str,
     version_id: str,
-    actor: ActorContext = Depends(get_actor_context),
+    actor: ActorContext = Depends(require_capability(Capability.MANAGE_AGENTS)),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Verify integration connectivity for a version without exposing credentials (FR-016)."""

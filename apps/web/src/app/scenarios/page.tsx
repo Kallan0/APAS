@@ -14,7 +14,8 @@ import { apiFetch, ApiClientError } from "@/lib/api";
 import type { ScenarioOut, SuiteOut } from "@/types/apas";
 
 export default function ScenariosPage() {
-  const { activeOrg } = useApas();
+  const { activeOrg, can } = useApas();
+  const canManageScenarios = can("manage_scenarios");
   const [scenarios, setScenarios] = useState<ScenarioOut[]>([]);
   const [suites, setSuites] = useState<SuiteOut[]>([]);
   const [categoryFilter, setCategoryFilter] = useState<string>("");
@@ -95,10 +96,12 @@ export default function ScenariosPage() {
             <Download className="h-3.5 w-3.5" />
             Export JSON
           </ShimmerButton>
-          <ShimmerButton type="button" variant="ink" onClick={() => setImportOpen(true)}>
-            <Upload className="h-3.5 w-3.5" />
-            Import JSON
-          </ShimmerButton>
+          {canManageScenarios && (
+            <ShimmerButton type="button" variant="ink" onClick={() => setImportOpen(true)}>
+              <Upload className="h-3.5 w-3.5" />
+              Import JSON
+            </ShimmerButton>
+          )}
         </div>
       }
     >
@@ -192,7 +195,7 @@ export default function ScenariosPage() {
         </MagicCard>
       </BlurFade>
 
-      {importOpen && (
+      {canManageScenarios && importOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-xs">
           <div className="w-full max-w-xl rounded-2xl border border-stone bg-white p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between border-b border-stone pb-3">

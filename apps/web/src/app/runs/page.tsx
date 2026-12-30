@@ -11,6 +11,7 @@ import {
   ShimmerButton,
 } from "@/components/magicui/Primitives";
 import { apiFetch } from "@/lib/api";
+import { getRoleLabel } from "@/lib/rbac";
 import type {
   AgentVersion,
   EvaluationRun,
@@ -55,7 +56,8 @@ interface ExecutionDetail {
 }
 
 export default function RunsPage() {
-  const { activeOrg } = useApas();
+  const { activeOrg, activeRole, can } = useApas();
+  const canExecuteRuns = can("execute_runs");
   const [versions, setVersions] = useState<Array<AgentVersion & { agent_name: string }>>([]);
   const [suites, setSuites] = useState<SuiteOut[]>([]);
   const [runs, setRuns] = useState<EvaluationRun[]>([]);
@@ -299,52 +301,62 @@ export default function RunsPage() {
       subtitle="Launch sandboxed suites against an immutable agent version and inspect every assertion, tool call, and evaluator rationale."
     >
       <BlurFade>
-        <MagicCard className="mb-8 p-5">
-          <div className="flex flex-wrap items-end gap-4">
-            <div className="min-w-52 flex-1">
-              <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
-                Agent Version
-              </label>
-              <select
-                value={selectedVersionId}
-                onChange={(e) => setSelectedVersionId(e.target.value)}
-                className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
+        {canExecuteRuns ? (
+          <MagicCard className="mb-8 p-5">
+            <div className="flex flex-wrap items-end gap-4">
+              <div className="min-w-52 flex-1">
+                <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                  Agent Version
+                </label>
+                <select
+                  value={selectedVersionId}
+                  onChange={(e) => setSelectedVersionId(e.target.value)}
+                  className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
+                >
+                  {versions.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.agent_name} v{v.version} ({v.adapter_type})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="min-w-52 flex-1">
+                <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                  Evaluation Suite
+                </label>
+                <select
+                  value={selectedSuiteId}
+                  onChange={(e) => setSelectedSuiteId(e.target.value)}
+                  className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
+                >
+                  {suites.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.item_count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <ShimmerButton
+                type="button"
+                onClick={() => void handleStartRun()}
+                disabled={starting || !selectedVersionId || !selectedSuiteId}
+                variant="terracotta"
+                className="py-3"
               >
-                {versions.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.agent_name} v{v.version} ({v.adapter_type})
-                  </option>
-                ))}
-              </select>
+                <Play className="h-3.5 w-3.5" />
+                {starting ? "Queueing..." : "Run Suite (Test Mode)"}
+              </ShimmerButton>
             </div>
-            <div className="min-w-52 flex-1">
-              <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
-                Evaluation Suite
-              </label>
-              <select
-                value={selectedSuiteId}
-                onChange={(e) => setSelectedSuiteId(e.target.value)}
-                className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
-              >
-                {suites.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.item_count})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <ShimmerButton
-              type="button"
-              onClick={() => void handleStartRun()}
-              disabled={starting || !selectedVersionId || !selectedSuiteId}
-              variant="terracotta"
-              className="py-3"
-            >
-              <Play className="h-3.5 w-3.5" />
-              {starting ? "Queueing..." : "Run Suite (Test Mode)"}
-            </ShimmerButton>
-          </div>
-        </MagicCard>
+          </MagicCard>
+        ) : (
+          <MagicCard className="mb-8 px-5 py-4">
+            <p className="font-body text-xs text-graphite">
+              Signed in as <strong>{getRoleLabel(activeRole)}</strong> — you can inspect all run
+              traces and export scorecards. Only an <strong>Org Admin</strong> or{" "}
+              <strong>Agent Owner</strong> can launch new evaluation runs.
+            </p>
+          </MagicCard>
+        )}
       </BlurFade>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

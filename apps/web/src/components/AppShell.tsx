@@ -13,6 +13,7 @@ import {
   ShimmerButton,
 } from "@/components/magicui/Primitives";
 import { apiFetch, ApiClientError } from "@/lib/api";
+import { getRoleLabel } from "@/lib/rbac";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview" },
@@ -57,11 +58,11 @@ export function StatusBadge({ status }: { status: string }) {
 function AuthGate() {
   const { refreshSession } = useApas();
   const [mode, setMode] = useState<"login" | "register">("register");
-  const [email, setEmail] = useState("reviewer@acme-hr.example");
-  const [password, setPassword] = useState("StrongPassword123!");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [displayName, setDisplayName] = useState("HR Assurance Lead");
-  const [orgName, setOrgName] = useState("Acme HR Assurance");
+  const [displayName, setDisplayName] = useState("");
+  const [orgName, setOrgName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -184,6 +185,7 @@ function AuthGate() {
                       </label>
                       <input
                         required
+                        placeholder="Your organization"
                         value={orgName}
                         onChange={(e) => setOrgName(e.target.value)}
                         className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink transition focus:border-terracotta focus:bg-white focus:outline-none"
@@ -195,6 +197,8 @@ function AuthGate() {
                       </label>
                       <input
                         required
+                        placeholder="Full name"
+                        autoComplete="name"
                         value={displayName}
                         onChange={(e) => setDisplayName(e.target.value)}
                         className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink transition focus:border-terracotta focus:bg-white focus:outline-none"
@@ -209,6 +213,8 @@ function AuthGate() {
                   <input
                     type="email"
                     required
+                    placeholder="name@company.com"
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink transition focus:border-terracotta focus:bg-white focus:outline-none"
@@ -223,6 +229,8 @@ function AuthGate() {
                       type={showPassword ? "text" : "password"}
                       required
                       minLength={8}
+                      placeholder="Enter password"
+                      autoComplete={mode === "register" ? "new-password" : "current-password"}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       className="w-full rounded-xl border border-stone bg-ivory-soft/50 py-2.5 pl-3.5 pr-10 text-sm text-ink transition focus:border-terracotta focus:bg-white focus:outline-none"
@@ -343,7 +351,7 @@ export function AppShell({
               >
                 {organizations.map((org) => (
                   <option key={org.id} value={org.id}>
-                    {org.name} · {org.role}
+                    {org.name} · {getRoleLabel(org.role)}
                   </option>
                 ))}
               </select>
@@ -418,7 +426,9 @@ export function AppShell({
       <footer className="mt-16 border-t border-stone">
         <div className="mx-auto flex max-w-[1320px] flex-wrap items-center justify-between gap-3 px-5 py-6 font-display text-[11px] uppercase tracking-[0.18em] text-graphite sm:px-8">
           <span>APAS · Agent Probation &amp; Assurance Studio</span>
-          <span>Synthetic Evaluation Boundary · {user.display_name}</span>
+          <span>
+            Synthetic Evaluation Boundary · {user.display_name} ({getRoleLabel(activeOrg?.role)})
+          </span>
         </div>
       </footer>
     </div>

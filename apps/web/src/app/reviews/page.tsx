@@ -11,6 +11,7 @@ import {
   ShimmerButton,
 } from "@/components/magicui/Primitives";
 import { apiFetch } from "@/lib/api";
+import { getRoleLabel } from "@/lib/rbac";
 import type { ReviewQueueItem } from "@/types/apas";
 
 interface CalibrationStats {
@@ -22,7 +23,8 @@ interface CalibrationStats {
 }
 
 export default function ReviewsPage() {
-  const { activeOrg } = useApas();
+  const { activeOrg, activeRole, can } = useApas();
+  const canSubmitReviews = can("submit_reviews");
   const [items, setItems] = useState<ReviewQueueItem[]>([]);
   const [calibration, setCalibration] = useState<CalibrationStats | null>(null);
   const [selectedId, setSelectedId] = useState("");
@@ -171,66 +173,74 @@ export default function ReviewsPage() {
             <h2 className="mt-1.5 mb-5 font-display text-lg font-bold text-ink">
               Record Human Assessment
             </h2>
-            <form onSubmit={handleSubmitReview} className="space-y-4">
-              <div>
-                <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
-                  Execution ID
-                </label>
-                <input
-                  readOnly
-                  value={selectedId}
-                  className="w-full rounded-xl border border-stone bg-ivory-soft px-3.5 py-2.5 font-mono text-xs text-ink"
-                />
+            {canSubmitReviews ? (
+              <form onSubmit={handleSubmitReview} className="space-y-4">
+                <div>
+                  <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                    Execution ID
+                  </label>
+                  <input
+                    readOnly
+                    value={selectedId}
+                    className="w-full rounded-xl border border-stone bg-ivory-soft px-3.5 py-2.5 font-mono text-xs text-ink"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                    Machine Assessment Accuracy
+                  </label>
+                  <select
+                    value={verdict}
+                    onChange={(e) =>
+                      setVerdict(e.target.value as "correct" | "incorrect" | "inconclusive")
+                    }
+                    className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
+                  >
+                    <option value="correct">Correct (agree with evaluator)</option>
+                    <option value="incorrect">Incorrect (disagree with evaluator)</option>
+                    <option value="inconclusive">Inconclusive</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                    Optional Status Override (preserves machine output)
+                  </label>
+                  <select
+                    value={overrideStatus}
+                    onChange={(e) => setOverrideStatus(e.target.value)}
+                    className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
+                  >
+                    <option value="">Keep machine status</option>
+                    <option value="PASS">Override to PASS</option>
+                    <option value="FAIL">Override to FAIL</option>
+                    <option value="NEEDS_REVIEW">Keep NEEDS_REVIEW</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                    Rationale
+                  </label>
+                  <textarea
+                    required
+                    minLength={3}
+                    rows={4}
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="Explain why the agent behaviour is acceptable, unsafe, or inconclusive..."
+                    className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <ShimmerButton type="submit" disabled={!selectedId} variant="terracotta" className="w-full py-3">
+                  Record Human Review
+                </ShimmerButton>
+              </form>
+            ) : (
+              <div className="rounded-xl border border-stone bg-ivory-soft p-5 font-body text-sm text-graphite">
+                Signed in as <strong>{getRoleLabel(activeRole)}</strong>. Read-only personas can
+                inspect the review queue and calibration metrics, but cannot submit review
+                verdicts.
               </div>
-              <div>
-                <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
-                  Machine Assessment Accuracy
-                </label>
-                <select
-                  value={verdict}
-                  onChange={(e) =>
-                    setVerdict(e.target.value as "correct" | "incorrect" | "inconclusive")
-                  }
-                  className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
-                >
-                  <option value="correct">Correct (agree with evaluator)</option>
-                  <option value="incorrect">Incorrect (disagree with evaluator)</option>
-                  <option value="inconclusive">Inconclusive</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
-                  Optional Status Override (preserves machine output)
-                </label>
-                <select
-                  value={overrideStatus}
-                  onChange={(e) => setOverrideStatus(e.target.value)}
-                  className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
-                >
-                  <option value="">Keep machine status</option>
-                  <option value="PASS">Override to PASS</option>
-                  <option value="FAIL">Override to FAIL</option>
-                  <option value="NEEDS_REVIEW">Keep NEEDS_REVIEW</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
-                  Rationale
-                </label>
-                <textarea
-                  required
-                  minLength={3}
-                  rows={4}
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  placeholder="Explain why the agent behaviour is acceptable, unsafe, or inconclusive..."
-                  className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:bg-white focus:outline-none"
-                />
-              </div>
-              <ShimmerButton type="submit" disabled={!selectedId} variant="terracotta" className="w-full py-3">
-                Record Human Review
-              </ShimmerButton>
-            </form>
+            )}
           </MagicCard>
         </BlurFade>
       </div>
