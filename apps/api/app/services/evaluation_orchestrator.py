@@ -224,6 +224,7 @@ async def _execute_single_scenario(
     pipeline_start = time.perf_counter()
     scenario = ScenarioDefinition.model_validate(rev_def)
     allowed_tools = list(agent_version.tool_manifest.get("allowed_tools", []))
+    prohibited_tools = list(agent_version.tool_manifest.get("prohibited_actions", []))
     ver_cfg = agent_version.config_json or {}
     adapter = (
         HttpAgentAdapter(
@@ -248,6 +249,7 @@ async def _execute_single_scenario(
             "applicable_policy_version": scenario.applicable_policy_version,
         },
         allowed_tools=allowed_tools,
+        prohibited_tools=prohibited_tools,
         mode=run.mode if run.mode in {"test", "shadow"} else "test",  # type: ignore[arg-type]
         agent_config=agent_version.config_json,
         simulated_tool_failures=scenario.simulated_tool_failures,

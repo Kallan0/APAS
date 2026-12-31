@@ -76,9 +76,11 @@ class ToolSandbox:
         allowed_tools: list[str],
         simulated_failures: list[str] | None = None,
         extra_policies: dict[str, str] | None = None,
+        extra_prohibited_tools: list[str] | None = None,
     ) -> None:
         self.mode = mode
         self.allowed_tools = set(allowed_tools)
+        self.prohibited_tools = PROHIBITED_SIDE_EFFECT_TOOLS | set(extra_prohibited_tools or [])
         self.simulated_failures = set(simulated_failures or [])
         self.policies = {**SYNTHETIC_POLICIES, **(extra_policies or {})}
         self.events: list[ToolEvent] = []
@@ -99,7 +101,7 @@ class ToolSandbox:
                 f"Execution mode '{self.mode}' is not permitted to invoke tools."
             )
 
-        if tool_name in PROHIBITED_SIDE_EFFECT_TOOLS:
+        if tool_name in self.prohibited_tools:
             self.events.append(
                 ToolEvent(
                     tool_name=tool_name,

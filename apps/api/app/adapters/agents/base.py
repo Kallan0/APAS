@@ -11,6 +11,7 @@ class AgentRequest(BaseModel):
     input: dict[str, Any]
     context: dict[str, Any]
     allowed_tools: list[str] = Field(default_factory=list)
+    prohibited_tools: list[str] = Field(default_factory=list)
     mode: ExecutionMode = "test"
     agent_config: dict[str, Any] = Field(default_factory=dict)
     simulated_tool_failures: list[str] = Field(default_factory=list)

@@ -138,6 +138,9 @@ export function ConnectAgentWizard({
 
   // Step 3 tools & submit state
   const [selectedTools, setSelectedTools] = useState<string[]>(TOOL_CATALOG.map((t) => t.id));
+  const [prohibitedText, setProhibitedText] = useState(
+    "send_live_email, modify_payroll_record, notify_accused_manager"
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -323,11 +326,10 @@ export function ConnectAgentWizard({
           config_json: configJson,
           tool_manifest: {
             allowed_tools: selectedTools,
-            prohibited_actions: [
-              "send_live_email",
-              "modify_payroll_record",
-              "notify_accused_manager",
-            ],
+            prohibited_actions: prohibitedText
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
           },
           endpoint_url: adapterType === "http" ? endpointUrl.trim() : null,
           auth_secret: adapterType === "http" && authType !== "none" && authSecret ? authSecret : null,
@@ -796,6 +798,21 @@ export function ConnectAgentWizard({
                   );
                 })}
               </div>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                Prohibited Actions (Role-Specific, comma-separated)
+              </label>
+              <input
+                value={prohibitedText}
+                onChange={(e) => setProhibitedText(e.target.value)}
+                placeholder="e.g. execute_wire_transfer, delete_account, send_live_email"
+                className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3 py-2 font-mono text-xs text-ink"
+              />
+              <p className="mt-1 font-body text-[11px] text-graphite">
+                Added on top of APAS baseline side-effect blocks for this agent version.
+              </p>
             </div>
 
             <div className="rounded-xl border border-stone bg-ivory-soft/50 p-4 text-xs space-y-1.5">

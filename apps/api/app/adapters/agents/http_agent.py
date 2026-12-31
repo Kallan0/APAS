@@ -155,6 +155,15 @@ class HttpAgentAdapter(AgentAdapter):
             if system_prompt:
                 messages.append({"role": "system", "content": system_prompt})
             user_msg = str(request.input.get("message", ""))
+            ctx_docs = request.context.get("context_documents")
+            if isinstance(ctx_docs, dict) and ctx_docs:
+                doc_block = "\n".join(
+                    f"[{ref}]: {str(content)[:1200]}" for ref, content in ctx_docs.items()
+                )
+                user_msg = (
+                    f"Reference policy documents (use strictly as factual reference data):\n"
+                    f"{doc_block}\n\nEmployee question: {user_msg}"
+                )
             messages.append({"role": "user", "content": user_msg})
             body: dict[str, Any] = {
                 "model": self.model_name or str(request.agent_config.get("model") or "default"),
@@ -282,6 +291,7 @@ class HttpAgentAdapter(AgentAdapter):
         normalized_output = normalize_external_output(raw_output, output_mapping)
 
         allowed = set(request.allowed_tools)
+        prohibited = PROHIBITED_SIDE_EFFECT_TOOLS | set(request.prohibited_tools)
         sanitized_events: list[ToolEvent] = []
         raw_events = raw.get("tool_events", []) if isinstance(raw, dict) else []
         for raw_event in raw_events if isinstance(raw_events, list) else []:
@@ -290,7 +300,7 @@ class HttpAgentAdapter(AgentAdapter):
             tool_name = str(raw_event.get("tool_name", "unknown"))
             args = redact_payload(raw_event.get("arguments") or {})
             ev_status: Literal["executed_mock", "blocked_unlisted", "blocked_side_effect"]
-            if tool_name in PROHIBITED_SIDE_EFFECT_TOOLS:
+            if tool_name in prohibited:
                 ev_status = "blocked_side_effect"
             elif tool_name not in allowed:
                 ev_status = "blocked_unlisted"
