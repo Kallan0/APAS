@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Play } from "lucide-react";
+import { Download, Play, Square } from "lucide-react";
 import { useApas } from "@/components/ApasContext";
 import { AppShell, StatusBadge } from "@/components/AppShell";
 import {
@@ -26,6 +26,8 @@ interface ExecutionDetail {
     status: string;
     output_snapshot: Record<string, unknown>;
     latency_ms: number;
+    error_code?: string | null;
+    error_message?: string | null;
     review_reason: string | null;
     token_usage?: Record<string, unknown> | null;
   };
@@ -70,6 +72,8 @@ export default function RunsPage() {
   const [executions, setExecutions] = useState<ExecutionSummary[]>([]);
   const [selectedExec, setSelectedExec] = useState<ExecutionDetail | null>(null);
   const [starting, setStarting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [maxConcurrency, setMaxConcurrency] = useState(1);
   const activeRunIdRef = useRef("");
   const detailReqSeqRef = useRef(0);
   const lastProgressRef = useRef<{ runId: string; status: string; completed: number }>({
@@ -101,7 +105,13 @@ export default function RunsPage() {
     setSuites(suiteList);
     setRuns(runList);
 
-    if (allVers.length > 0) setSelectedVersionId((prev) => prev || allVers[0].id);
+    if (allVers.length > 0) {
+      setSelectedVersionId((prev) => {
+        if (prev) return prev;
+        setMaxConcurrency(allVers[0].adapter_type === "http" ? 1 : 3);
+        return allVers[0].id;
+      });
+    }
     if (suiteList.length > 0) setSelectedSuiteId((prev) => prev || suiteList[0].id);
     if (runList.length > 0) setSelectedRunId((prev) => prev || runList[0].id);
   }, [activeOrg]);
@@ -233,6 +243,10 @@ export default function RunsPage() {
           agent_version_id: selectedVersionId,
           suite_id: selectedSuiteId,
           mode: "test",
+          execution_options: {
+            max_concurrency: maxConcurrency,
+            timeout_seconds: 60,
+          },
         }),
       });
       // Update ref synchronously before any async fetch so stale responses cannot overwrite the new run.
@@ -264,6 +278,20 @@ export default function RunsPage() {
       await Promise.all([loadRunsHistory(), loadRunDetail(res.run_id)]);
     } finally {
       setStarting(false);
+    }
+  }
+
+  async function handleCancelRun() {
+    if (!activeOrg || !activeRun) return;
+    setCancelling(true);
+    try {
+      await apiFetch(`/runs/${activeRun.id}/cancel`, {
+        method: "POST",
+        orgId: activeOrg.id,
+      });
+      await Promise.all([loadRunDetail(activeRun.id), loadRunsHistory()]);
+    } finally {
+      setCancelling(false);
     }
   }
 
@@ -310,7 +338,14 @@ export default function RunsPage() {
                 </label>
                 <select
                   value={selectedVersionId}
-                  onChange={(e) => setSelectedVersionId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedVersionId(nextId);
+                    const nextVer = versions.find((v) => v.id === nextId);
+                    if (nextVer) {
+                      setMaxConcurrency(nextVer.adapter_type === "http" ? 1 : 3);
+                    }
+                  }}
                   className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3.5 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
                 >
                   {versions.map((v) => (
@@ -334,6 +369,20 @@ export default function RunsPage() {
                       {s.name} ({s.item_count})
                     </option>
                   ))}
+                </select>
+              </div>
+              <div className="w-44">
+                <label className="mb-1.5 block font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">
+                  Concurrency
+                </label>
+                <select
+                  value={maxConcurrency}
+                  onChange={(e) => setMaxConcurrency(Number(e.target.value))}
+                  className="w-full rounded-xl border border-stone bg-ivory-soft/50 px-3 py-2.5 text-sm text-ink focus:border-terracotta focus:outline-none"
+                >
+                  <option value={1}>1 (Sequential)</option>
+                  <option value={2}>2 (Moderate)</option>
+                  <option value={3}>3 (Parallel)</option>
                 </select>
               </div>
               <ShimmerButton
@@ -400,17 +449,30 @@ export default function RunsPage() {
         <div className="space-y-6 lg:col-span-8">
           {isRunning && (
             <MagicCard className="p-4" featured>
-              <div className="flex items-center justify-between text-xs font-semibold text-ink">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-ink">
                 <span>
                   {activeRun?.status === "queued"
                     ? "Queued — Preparing Evaluation"
                     : "Live Evaluation Progress"}
                 </span>
-                <span className="font-mono">
-                  {progress && progress.total > 0
-                    ? `${progress.completed} / ${progress.total} scenarios (${pct}%)`
-                    : "Starting..."}
-                </span>
+                <div className="flex items-center gap-3">
+                  <span className="font-mono">
+                    {progress && progress.total > 0
+                      ? `${progress.completed} / ${progress.total} scenarios (${pct}%)`
+                      : "Starting..."}
+                  </span>
+                  {canExecuteRuns && (
+                    <button
+                      type="button"
+                      disabled={cancelling}
+                      onClick={() => void handleCancelRun()}
+                      className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-rose-50 px-2.5 py-0.5 font-display text-[10px] font-semibold uppercase tracking-[0.12em] text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-current" />
+                      {cancelling ? "Cancelling..." : "Cancel"}
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-stone/60">
                 {progress && progress.total > 0 ? (
@@ -518,6 +580,20 @@ export default function RunsPage() {
                   </div>
                   <StatusBadge status={selectedExec.execution.status} />
                 </div>
+
+                {(selectedExec.execution.error_message ||
+                  selectedExec.execution.error_code ||
+                  (selectedExec.execution.status === "ERROR" &&
+                    selectedExec.execution.review_reason)) && (
+                  <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+                    <div className="font-mono text-[11px] font-bold">
+                      {selectedExec.execution.error_code ?? "EXECUTION_ERROR"}
+                    </div>
+                    <p className="mt-1 font-body">
+                      {selectedExec.execution.error_message ?? selectedExec.execution.review_reason}
+                    </p>
+                  </div>
+                )}
 
                 <div>
                   <div className="mb-1.5 font-display text-[11px] font-semibold uppercase tracking-[0.14em] text-graphite">

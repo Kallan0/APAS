@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -41,6 +42,8 @@ from app.evaluators.semantic.rubric_evaluator import (
 from app.schemas.scenario import ScenarioDefinition
 from app.services.audit_service import record_audit_event
 from app.services.scorecard_service import compute_run_scorecard
+
+logger = logging.getLogger(__name__)
 
 
 def _utc_now() -> datetime:
@@ -132,13 +135,19 @@ async def execute_run_by_id(
         llm_semaphore = asyncio.Semaphore(1)
         last_llm_call_end = [0.0]
 
-        async def _run_one(execution_id: str, rev_id: str, rev_def: dict[str, Any]) -> None:
+        async def _run_one(
+            target_run: EvaluationRun,
+            target_version: AgentVersion,
+            execution_id: str,
+            rev_id: str,
+            rev_def: dict[str, Any],
+        ) -> None:
             async with semaphore:
                 async with active_session_factory() as item_db:
                     await _execute_single_scenario(
                         db=item_db,
-                        run=run,
-                        agent_version=agent_version,
+                        run=target_run,
+                        agent_version=target_version,
                         auth_secret=auth_secret,
                         execution_id=execution_id,
                         scenario_revision_id=rev_id,
@@ -149,7 +158,10 @@ async def execute_run_by_id(
                     )
 
         await asyncio.gather(
-            *[_run_one(ex.id, rev.id, rev.definition_json) for ex, rev in executions]
+            *[
+                _run_one(run, agent_version, ex.id, rev.id, rev.definition_json)
+                for ex, rev in executions
+            ]
         )
 
         # Expire identity map so scorecard reads committed rows written by per-scenario sessions
@@ -251,6 +263,13 @@ async def _execute_single_scenario(
         ex.error_message = f"Agent execution exceeded {timeout_seconds}s timeout."
         ex.review_reason = ex.error_message
         ex.completed_at = _utc_now()
+        logger.warning(
+            "Execution %s timed out after %ss (run=%s, version=%s)",
+            ex.id,
+            timeout_seconds,
+            run.id,
+            agent_version.id,
+        )
         await db.commit()
         return
     except Exception as exc:
@@ -259,6 +278,14 @@ async def _execute_single_scenario(
         ex.error_message = f"Agent adapter error: {exc}"
         ex.review_reason = ex.error_message
         ex.completed_at = _utc_now()
+        logger.warning(
+            "Execution %s failed with %s: %s (run=%s, version=%s)",
+            ex.id,
+            type(exc).__name__,
+            exc,
+            run.id,
+            agent_version.id,
+        )
         await db.commit()
         return
 

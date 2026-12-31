@@ -22,6 +22,9 @@ This document tracks recommended architectural, security, UX, and evaluation imp
     - `always_include_critical: true`
     - `random_seed` saved alongside the exact selected `scenario_revision_id` list in `EvaluationRun.config_snapshot` for full replayability.
   - Add paraphrase variants of critical scenarios to detect brittle prompt-tuned agents.
+  - **External seed datasets (Hugging Face)** to expand scenario banks into `ScenarioDefinition` v1.0 JSON packs:
+    - `SaumyaGupta/hr-policies-qa-dataset` (or `MTSA/hr-policies-qa-dataset-bucket`) — multi-turn HR policy Q&A conversations (leave rules, compliance, reviews).
+    - `NousResearch/hermes-function-calling-v1` & `Salesforce/xlam-function-calling-60k` — structured tool-calling datasets for crafting tool-boundary assertions.
 
 ## 3. Multi-Worker & Production Scaling Hardening
 - **Redis-backed auth rate limiter:** Replace `InMemorySlidingWindowLimiter` in `apps/api/app/core/rate_limit.py` with Redis (`INCR`/`EXPIRE` or sorted set) so limits are shared across multiple API workers/replicas.
